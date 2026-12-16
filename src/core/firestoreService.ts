@@ -109,8 +109,8 @@ export async function ensureUserWorkspace(uid: string, displayName: string): Pro
       await setDoc(settingsRef, {
         ownerId: uid,
         defaultTarget: 1000,
-        defaultBatchSize: 25,
-        rateLimitMs: 1000,
+        defaultBatchSize: 250,
+        rateLimitMs: 800,
         similarityThreshold: 0.64,
         respectRobotsTxt: true,
         createdAt: serverTimestamp(),
@@ -256,8 +256,8 @@ export async function getSettings(uid: string): Promise<CollectorSettings> {
     return {
       ownerId: uid,
       defaultTarget: 1000,
-      defaultBatchSize: 25,
-      rateLimitMs: 1000,
+      defaultBatchSize: 250,
+      rateLimitMs: 800,
       similarityThreshold: 0.64,
       respectRobotsTxt: true,
     };
@@ -416,6 +416,280 @@ export async function checkAndPersistRecord(
   if (sessionCache.recentTitles.length > 250) sessionCache.recentTitles.pop();
 
   return { status: 'SAVED', recordId };
+}
+
+export interface BulkSourceSummary {
+  saved: number;
+  articleSaved: number;
+  journalSaved: number;
+  newsSaved: number;
+  duplicate: number;
+}
+
+export async function bulkCheckAndPersistWave(
+  uid: string,
+  jobId: string,
+  items: Array<{ sourceId: string; payload: ValidatedRecordPayload }>,
+  sessionCache: {
+    seenKeys: Set<string>;
+    recentTitles: Array<{ id: string; title: string; publishedAt: string }>;
+  },
+  similarityThreshold: number,
+  remainingBudget: number,
+): Promise<{
+  dbSaveMs: number;
+  perSource: Map<string, BulkSourceSummary>;
+}> {
+  const t0 = performance.now();
+  const perSource = new Map<string, BulkSourceSummary>();
+  const ensureSummary = (sourceId: string): BulkSourceSummary => {
+    let s = perSource.get(sourceId);
+    if (!s) {
+      s = { saved: 0, articleSaved: 0, journalSaved: 0, newsSaved: 0, duplicate: 0 };
+      perSource.set(sourceId, s);
+    }
+    return s;
+  };
+
+  if (items.length === 0 || remainingBudget <= 0) {
+    return { dbSaveMs: 0, perSource };
+  }
+
+  type DedupKeyEntry = { id: string; keyType: MatchLayerType; keyValue: string };
+  interface PreparedCandidate {
+    sourceId: string;
+    payload: ValidatedRecordPayload;
+    recordId: string;
+    keyEntries: DedupKeyEntry[];
+  }
+
+  const keyEntriesList = await Promise.all(items.map((it) => buildDedupKeyEntries(it.payload)));
+  const waveSeenKeys = new Set<string>();
+  const waveTitles: Array<{ id: string; title: string; publishedAt: string }> = [];
+  const candidates: PreparedCandidate[] = [];
+  const dupLogQueue: Array<Omit<DuplicateLog, 'ownerId' | 'createdAt' | 'id'>> = [];
+
+  for (let i = 0; i < items.length; i += 1) {
+    const { sourceId, payload } = items[i];
+    const keyEntries = keyEntriesList[i];
+    const recordId = `rec_${payload.contentHash.slice(0, 24)}`;
+    ensureSummary(sourceId);
+
+    // 1. Session & intra-wave key check
+    let keyHit: DedupKeyEntry | undefined;
+    for (const k of keyEntries) {
+      if (sessionCache.seenKeys.has(k.id) || waveSeenKeys.has(k.id)) {
+        keyHit = k;
+        break;
+      }
+    }
+    if (keyHit) {
+      ensureSummary(sourceId).duplicate += 1;
+      dupLogQueue.push({
+        jobId,
+        title: payload.title,
+        sourceName: payload.sourceName,
+        category: payload.category,
+        matchType: keyHit.keyType,
+        matchedRecordId: '',
+        similarityScore: 1,
+        originalUrl: payload.originalUrl,
+      });
+      continue;
+    }
+
+    // 2. Fuzzy title similarity check across recent DB titles + intra-wave titles
+    let simMatch: { id: string; score: number } | null = null;
+    for (const cand of [...waveTitles, ...sessionCache.recentTitles]) {
+      if (payload.publishedAt && cand.publishedAt && payload.publishedAt.slice(0, 7) !== cand.publishedAt.slice(0, 7)) {
+        continue;
+      }
+      const sim = computeTitleSimilarity(payload.title, cand.title);
+      if (sim >= similarityThreshold) {
+        simMatch = { id: cand.id, score: sim };
+        break;
+      }
+    }
+    if (simMatch) {
+      ensureSummary(sourceId).duplicate += 1;
+      dupLogQueue.push({
+        jobId,
+        title: payload.title,
+        sourceName: payload.sourceName,
+        category: payload.category,
+        matchType: 'TITLE_SIMILARITY',
+        matchedRecordId: simMatch.id,
+        similarityScore: simMatch.score,
+        originalUrl: payload.originalUrl,
+      });
+      continue;
+    }
+
+    for (const k of keyEntries) waveSeenKeys.add(k.id);
+    waveTitles.push({ id: recordId, title: payload.title, publishedAt: payload.publishedAt });
+    candidates.push({ sourceId, payload, recordId, keyEntries });
+  }
+
+  // 3. Parallel chunked Firestore lookup on unique candidate dedup_keys & recordIds
+  const uniqueKeyIds = Array.from(new Set(candidates.flatMap((c) => c.keyEntries.map((k) => k.id))));
+  const uniqueRecIds = Array.from(new Set(candidates.map((c) => c.recordId)));
+
+  const existingKeysMap = new Map<string, string>();
+  const existingRecSet = new Set<string>();
+
+  const READ_CHUNK = 40;
+  for (let i = 0; i < uniqueKeyIds.length; i += READ_CHUNK) {
+    const chunk = uniqueKeyIds.slice(i, i + READ_CHUNK);
+    const snaps = await Promise.all(
+      chunk.map((keyId) => getDoc(doc(db, 'users', uid, 'dedup_keys', keyId))),
+    );
+    snaps.forEach((snap, idx) => {
+      if (snap.exists()) {
+        const keyId = chunk[idx];
+        sessionCache.seenKeys.add(keyId);
+        existingKeysMap.set(keyId, String(snap.data().recordId || ''));
+      }
+    });
+  }
+
+  for (let i = 0; i < uniqueRecIds.length; i += READ_CHUNK) {
+    const chunk = uniqueRecIds.slice(i, i + READ_CHUNK);
+    const snaps = await Promise.all(
+      chunk.map((recId) => getDoc(doc(db, 'users', uid, 'collected_data', recId))),
+    );
+    snaps.forEach((snap, idx) => {
+      if (snap.exists()) {
+        existingRecSet.add(chunk[idx]);
+      }
+    });
+  }
+
+  // 4. Filter down to truly new records up to remainingBudget
+  const toPersist: PreparedCandidate[] = [];
+  for (const cand of candidates) {
+    let matchedKey: { keyType: MatchLayerType; recordId: string } | null = null;
+    for (const k of cand.keyEntries) {
+      if (existingKeysMap.has(k.id)) {
+        matchedKey = { keyType: k.keyType, recordId: existingKeysMap.get(k.id) || '' };
+        break;
+      }
+    }
+    if (matchedKey) {
+      ensureSummary(cand.sourceId).duplicate += 1;
+      dupLogQueue.push({
+        jobId,
+        title: cand.payload.title,
+        sourceName: cand.payload.sourceName,
+        category: cand.payload.category,
+        matchType: matchedKey.keyType,
+        matchedRecordId: matchedKey.recordId,
+        similarityScore: 1,
+        originalUrl: cand.payload.originalUrl,
+      });
+      continue;
+    }
+
+    if (existingRecSet.has(cand.recordId)) {
+      ensureSummary(cand.sourceId).duplicate += 1;
+      dupLogQueue.push({
+        jobId,
+        title: cand.payload.title,
+        sourceName: cand.payload.sourceName,
+        category: cand.payload.category,
+        matchType: 'CONTENT_HASH',
+        matchedRecordId: cand.recordId,
+        similarityScore: 1,
+        originalUrl: cand.payload.originalUrl,
+      });
+      continue;
+    }
+
+    if (toPersist.length >= remainingBudget) {
+      break;
+    }
+    toPersist.push(cand);
+  }
+
+  // 5. Bulk atomic writeBatch commits (max 420 writes per batch)
+  const MAX_OPS_PER_BATCH = 420;
+  let currentBatch = writeBatch(db);
+  let opCount = 0;
+  const commitQueue: Array<Promise<void>> = [];
+
+  const flushBatch = () => {
+    if (opCount > 0) {
+      commitQueue.push(currentBatch.commit());
+      currentBatch = writeBatch(db);
+      opCount = 0;
+    }
+  };
+
+  for (const item of toPersist) {
+    const neededOps = 1 + item.keyEntries.length;
+    if (opCount + neededOps > MAX_OPS_PER_BATCH) {
+      flushBatch();
+    }
+    currentBatch.set(doc(db, 'users', uid, 'collected_data', item.recordId), {
+      ownerId: uid,
+      jobId,
+      ...item.payload,
+      collectedAt: serverTimestamp(),
+    });
+    for (const k of item.keyEntries) {
+      currentBatch.set(doc(db, 'users', uid, 'dedup_keys', k.id), {
+        ownerId: uid,
+        keyType: k.keyType,
+        keyValue: k.keyValue,
+        recordId: item.recordId,
+        title: item.payload.title.slice(0, 500),
+        createdAt: serverTimestamp(),
+      });
+    }
+    opCount += neededOps;
+  }
+
+  // Also append duplicate logs into writeBatch (single transaction chunks)
+  const dupCol = collection(db, 'users', uid, 'duplicate_logs');
+  for (const entry of dupLogQueue) {
+    if (opCount + 1 > MAX_OPS_PER_BATCH) {
+      flushBatch();
+    }
+    currentBatch.set(doc(dupCol), {
+      ownerId: uid,
+      ...entry,
+      title: entry.title.slice(0, 500),
+      originalUrl: entry.originalUrl.slice(0, 2000),
+      createdAt: serverTimestamp(),
+    });
+    opCount += 1;
+  }
+  flushBatch();
+
+  if (commitQueue.length > 0) {
+    await Promise.all(commitQueue);
+  }
+
+  // 6. Update session cache and per-source saved counters only after commit succeeds
+  for (const item of toPersist) {
+    for (const k of item.keyEntries) sessionCache.seenKeys.add(k.id);
+    sessionCache.recentTitles.unshift({
+      id: item.recordId,
+      title: item.payload.title,
+      publishedAt: item.payload.publishedAt,
+    });
+    if (sessionCache.recentTitles.length > 250) sessionCache.recentTitles.pop();
+
+    const s = ensureSummary(item.sourceId);
+    s.saved += 1;
+    if (item.payload.category === 'ARTICLE') s.articleSaved += 1;
+    else if (item.payload.category === 'JOURNAL') s.journalSaved += 1;
+    else if (item.payload.category === 'NEWS') s.newsSaved += 1;
+  }
+
+  return {
+    dbSaveMs: Math.round(performance.now() - t0),
+    perSource,
+  };
 }
 
 export async function logDuplicate(uid: string, entry: Omit<DuplicateLog, 'ownerId' | 'createdAt' | 'id'>): Promise<void> {

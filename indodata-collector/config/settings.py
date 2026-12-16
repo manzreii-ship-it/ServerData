@@ -19,17 +19,21 @@ TARGET_PRESETS = [
     1000000,
 ]
 
+ADAPTIVE_BATCH_PRESETS = [100, 250, 500, 1000]
+
 VALID_CATEGORIES = ("ARTICLE", "JOURNAL", "NEWS")
 
 DEFAULT_SETTINGS = {
     "default_target": 1000,
-    "batch_size": 100,
-    "rate_limit_seconds": 1.2,
+    "batch_size": 250,
+    "rate_limit_seconds": 0.8,
     "request_timeout": 15,
     "similarity_threshold": 0.64,
     "respect_robots_txt": True,
     "max_execution_seconds": 480,
-    "user_agent": "IndoDataCollector/1.0 (+https://github.com/indodata-collector; research-crawler)",
+    "max_workers": 4,
+    "db_pool_max": 5,
+    "user_agent": "Mozilla/5.0 (compatible; IndoDataCollector/1.0; +https://github.com/indodata-collector)",
 }
 
 

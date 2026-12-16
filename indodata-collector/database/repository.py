@@ -127,24 +127,50 @@ class DataRepository:
 
     def find_existing_duplicate(self, item: dict[str, Any]) -> tuple[str | None, int | None]:
         """Check database for exact multi-layer duplicates before inserting."""
+        matches = self.bulk_find_existing_duplicates([item])
+        return matches.get(0, (None, None))
+
+    def bulk_find_existing_duplicates(self, items: list[dict[str, Any]]) -> dict[int, tuple[str, int]]:
+        """
+        Batch-check database indexes across DOI, URLs, GUID, title_date_key, and content_hash
+        using at most 7 indexed ANY(%s) queries on one pooled connection instead of N*7 queries.
+        """
+        if not items:
+            return {}
+
+        col_specs = [
+            ("DOI", "doi", "doi"),
+            ("ORIGINAL_URL", "original_url", "original_url"),
+            ("CANONICAL_URL", "canonical_url", "canonical_url"),
+            ("NORMALIZED_URL", "normalized_url", "normalized_url"),
+            ("GUID", "guid", "guid"),
+            ("TITLE_DATE", "title_date_key", "title_date_key"),
+            ("CONTENT_HASH", "content_hash", "content_hash"),
+        ]
+
+        lookup_maps: dict[str, dict[str, int]] = {}
         with db_transaction() as conn:
             with conn.cursor() as cur:
-                checks = [
-                    ("DOI", "doi", item.get("doi")),
-                    ("ORIGINAL_URL", "original_url", item.get("original_url")),
-                    ("CANONICAL_URL", "canonical_url", item.get("canonical_url")),
-                    ("NORMALIZED_URL", "normalized_url", item.get("normalized_url")),
-                    ("GUID", "guid", item.get("guid")),
-                    ("TITLE_DATE", "title_date_key", item.get("title_date_key")),
-                    ("CONTENT_HASH", "content_hash", item.get("content_hash")),
-                ]
-                for match_type, col, val in checks:
-                    if val:
-                        cur.execute(f"SELECT id FROM collected_data WHERE {col} = %s LIMIT 1;", (val,))
-                        row = _fetchone_dict(cur)
-                        if row:
-                            return match_type, int(row["id"])
-        return None, None
+                for match_type, col, key in col_specs:
+                    vals = list({str(it.get(key)) for it in items if it.get(key)})
+                    if not vals:
+                        continue
+                    cur.execute(f"SELECT id, {col} AS val FROM collected_data WHERE {col} = ANY(%s);", (vals,))
+                    col_map: dict[str, int] = {}
+                    for row in _fetchall_dict(cur):
+                        if row.get("val"):
+                            col_map[str(row["val"])] = int(row["id"])
+                    if col_map:
+                        lookup_maps[match_type] = col_map
+
+        results: dict[int, tuple[str, int]] = {}
+        for idx, it in enumerate(items):
+            for match_type, _col, key in col_specs:
+                val = it.get(key)
+                if val and match_type in lookup_maps and str(val) in lookup_maps[match_type]:
+                    results[idx] = (match_type, lookup_maps[match_type][str(val)])
+                    break
+        return results
 
     def get_recent_titles_for_similarity(self, category: str | None = None, limit: int = 300) -> list[dict[str, Any]]:
         with db_transaction() as conn:
@@ -163,48 +189,92 @@ class DataRepository:
 
     def insert_collected_record(self, item: dict[str, Any]) -> int | None:
         """Insert a validated record idempotently using ON CONFLICT DO NOTHING."""
+        inserted = self.bulk_insert_collected_records([item])
+        return int(inserted[0]["id"]) if inserted else None
+
+    def bulk_insert_collected_records(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """
+        Bulk-insert validated records in a single Neon PostgreSQL transaction using
+        ON CONFLICT DO NOTHING RETURNING id, content_hash.
+        Returns only the rows actually persisted.
+        """
+        if not items:
+            return []
+
+        rows_params = [
+            (
+                item.get("job_id"),
+                item["title"],
+                item.get("description", ""),
+                item.get("content", ""),
+                item["category"],
+                item["source_name"],
+                item.get("original_url") or None,
+                item.get("canonical_url") or None,
+                item.get("normalized_url") or None,
+                item.get("doi") or None,
+                item.get("guid") or None,
+                item.get("author", ""),
+                item.get("published_at", ""),
+                item.get("language", "en"),
+                json.dumps(item.get("keywords", [])),
+                item["content_hash"],
+                item["title_date_key"],
+                item.get("normalized_title", ""),
+            )
+            for item in items
+        ]
+
+        insert_sql = """
+            INSERT INTO collected_data (
+                job_id, title, description, content, category, source_name,
+                original_url, canonical_url, normalized_url, doi, guid,
+                author, published_at, language, keywords, content_hash,
+                title_date_key, normalized_title
+            )
+            VALUES (
+                %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s,
+                %s, %s, %s, %s::jsonb, %s,
+                %s, %s
+            )
+            ON CONFLICT DO NOTHING
+            RETURNING id, content_hash;
+        """
+
+        persisted: list[dict[str, Any]] = []
         with db_transaction() as conn:
             with conn.cursor() as cur:
-                cur.execute(
+                if HAS_PSYCOPG3:
+                    cur.executemany(insert_sql, rows_params, returning=True)
+                    while True:
+                        res_rows = _fetchall_dict(cur)
+                        persisted.extend(res_rows)
+                        if not cur.nextset():
+                            break
+                else:
+                    import psycopg2.extras
+                    bulk_sql_v2 = """
+                        INSERT INTO collected_data (
+                            job_id, title, description, content, category, source_name,
+                            original_url, canonical_url, normalized_url, doi, guid,
+                            author, published_at, language, keywords, content_hash,
+                            title_date_key, normalized_title
+                        )
+                        VALUES %s
+                        ON CONFLICT DO NOTHING
+                        RETURNING id, content_hash;
                     """
-                    INSERT INTO collected_data (
-                        job_id, title, description, content, category, source_name,
-                        original_url, canonical_url, normalized_url, doi, guid,
-                        author, published_at, language, keywords, content_hash,
-                        title_date_key, normalized_title
+                    res_rows = psycopg2.extras.execute_values(
+                        cur,
+                        bulk_sql_v2,
+                        rows_params,
+                        template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)",
+                        fetch=True,
                     )
-                    VALUES (
-                        %s, %s, %s, %s, %s, %s,
-                        %s, %s, %s, %s, %s,
-                        %s, %s, %s, %s::jsonb, %s,
-                        %s, %s
-                    )
-                    ON CONFLICT DO NOTHING
-                    RETURNING id;
-                    """,
-                    (
-                        item.get("job_id"),
-                        item["title"],
-                        item.get("description", ""),
-                        item.get("content", ""),
-                        item["category"],
-                        item["source_name"],
-                        item.get("original_url") or None,
-                        item.get("canonical_url") or None,
-                        item.get("normalized_url") or None,
-                        item.get("doi") or None,
-                        item.get("guid") or None,
-                        item.get("author", ""),
-                        item.get("published_at", ""),
-                        item.get("language", "en"),
-                        json.dumps(item.get("keywords", [])),
-                        item["content_hash"],
-                        item["title_date_key"],
-                        item.get("normalized_title", ""),
-                    ),
-                )
-                row = _fetchone_dict(cur)
-                return int(row["id"]) if row else None
+                    for r in res_rows:
+                        persisted.append({"id": int(r[0]), "content_hash": str(r[1])})
+        return persisted
 
     def log_duplicate(
         self,
@@ -217,18 +287,43 @@ class DataRepository:
         similarity_score: float,
         original_url: str = "",
     ) -> None:
+        self.bulk_log_duplicates([{
+            "job_id": job_id,
+            "title": title,
+            "source_name": source_name,
+            "category": category,
+            "match_type": match_type,
+            "matched_record_id": matched_record_id,
+            "similarity_score": similarity_score,
+            "original_url": original_url,
+        }])
+
+    def bulk_log_duplicates(self, entries: list[dict[str, Any]]) -> None:
+        if not entries:
+            return
+        rows_params = [
+            (
+                e.get("job_id"),
+                str(e.get("title", ""))[:500],
+                str(e.get("source_name", "")),
+                str(e.get("category", "ARTICLE")),
+                str(e.get("match_type", "CONTENT_HASH")),
+                e.get("matched_record_id"),
+                float(e.get("similarity_score", 1.0)),
+                str(e.get("original_url", ""))[:2000],
+            )
+            for e in entries
+        ]
+        sql = """
+            INSERT INTO duplicate_logs (
+                job_id, title, source_name, category, match_type,
+                matched_record_id, similarity_score, original_url
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s);
+        """
         with db_transaction() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO duplicate_logs (
-                        job_id, title, source_name, category, match_type,
-                        matched_record_id, similarity_score, original_url
-                    )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s);
-                    """,
-                    (job_id, title[:500], source_name, category, match_type, matched_record_id, similarity_score, original_url[:2000]),
-                )
+                cur.executemany(sql, rows_params)
 
     def log_error(self, job_id: str | None, source_name: str, url: str, error_message: str, status_code: int = 0) -> None:
         with db_transaction() as conn:

@@ -1,7 +1,7 @@
 import uuid
 import streamlit as st
 from collectors.source_manager import SourceManager
-from config.settings import TARGET_PRESETS
+from config.settings import ADAPTIVE_BATCH_PRESETS, TARGET_PRESETS
 from core.batch_manager import BatchManager
 from core.checkpoint import CheckpointState
 from core.keyword_engine import expand_keywords
@@ -9,7 +9,7 @@ from utils.helpers import format_int
 
 
 def render(repo) -> None:
-    st.title("Collector Manual")
+    st.title("Collector Manual — Fast Collection Engine")
     st.caption("Semua proses pengambilan dijalankan secara manual melalui tombol di bawah ini. Tidak ada pengambilan otomatis.")
 
     cfg = st.session_state["app_settings"]
@@ -25,7 +25,11 @@ def render(repo) -> None:
             target_count = TARGET_PRESETS[target_labels.index(choice)]
 
     with col_batch:
-        batch_size = int(st.number_input("Ukuran Batch", min_value=10, max_value=2000, value=int(cfg["batch_size"]), step=10))
+        batch_labels = [f"{format_int(b)} data (Adaptive)" for b in ADAPTIVE_BATCH_PRESETS]
+        default_b = int(cfg.get("batch_size", 250))
+        default_idx = ADAPTIVE_BATCH_PRESETS.index(default_b) if default_b in ADAPTIVE_BATCH_PRESETS else 1
+        batch_choice = st.selectbox("Ukuran Adaptive Batch", batch_labels, index=default_idx)
+        batch_size = ADAPTIVE_BATCH_PRESETS[batch_labels.index(batch_choice)]
 
     raw_kw = st.text_input("Keyword Pencarian (pisahkan koma, misal: CONFLICT, Ekonomi)", value="CONFLICT")
     categories = st.multiselect("Kategori Sumber", ["ARTICLE", "JOURNAL", "NEWS"], default=["ARTICLE", "JOURNAL", "NEWS"])
@@ -53,11 +57,12 @@ def render(repo) -> None:
             repo.update_job_status(st.session_state["active_job_id"], "STOPPED", last_message="Dihentikan oleh pengguna.")
         st.warning("Pengambilan dihentikan secara aman. Data yang tersimpan tetap aman.")
 
+    perf_panel = st.empty()
     status_panel = st.empty()
     progress_placeholder = st.empty()
     log_placeholder = st.empty()
 
-    def _render_activity_panel(
+    def _render_live_monitors(
         status_label: str,
         category: str,
         source_name: str,
@@ -71,7 +76,34 @@ def render(repo) -> None:
         total_saved: int,
         tgt: int,
         pct: float,
+        active_sources: int = 0,
+        running_sources: int = 0,
+        request_count: int = 0,
+        requests_per_min: float = 0.0,
+        total_found: int = 0,
+        total_dup: int = 0,
+        total_invalid: int = 0,
+        records_per_min: float = 0.0,
+        avg_source_ms: float = 0.0,
+        db_save_ms: float = 0.0,
+        elapsed_seconds: float = 0.0,
     ) -> None:
+        with perf_panel.container(border=True):
+            st.markdown("**FAST COLLECTION ENGINE — LIVE PERFORMANCE MONITOR**")
+            p1, p2, p3, p4, p5 = st.columns(5)
+            p1.metric("Sumber Aktif", format_int(active_sources))
+            p2.metric("Berjalan Paralel", format_int(running_sources))
+            p3.metric("Request (Req/mnt)", f"{format_int(request_count)} ({requests_per_min:.1f}/m)")
+            p4.metric("Kecepatan Data Baru", f"{records_per_min:.1f} / mnt")
+            p5.metric("Rata-rata / Sumber", f"{avg_source_ms:.0f} ms")
+
+            q1, q2, q3, q4, q5 = st.columns(5)
+            q1.metric("Total Ditemukan", format_int(total_found))
+            q2.metric("Total Data Baru", format_int(total_saved))
+            q3.metric("Total Duplikat", format_int(total_dup))
+            q4.metric("Total Tidak Valid", format_int(total_invalid))
+            q5.metric("Simpan Neon / Durasi", f"{db_save_ms:.0f} ms | {elapsed_seconds:.1f} dtk")
+
         with status_panel.container(border=True):
             st.markdown(f"**STATUS: {status_label}**")
             r1, r2, r3, r4 = st.columns(4)
@@ -81,11 +113,11 @@ def render(repo) -> None:
             r4.metric("Keyword", keyword_summary[:24])
 
             m1, m2, m3, m4, m5 = st.columns(5)
-            m1.metric("Jumlah Ditemukan", format_int(found))
-            m2.metric("Data Baru", format_int(saved))
-            m3.metric("Duplikat", format_int(dup))
-            m4.metric("Tidak Valid", format_int(invalid))
-            m5.metric("Error", format_int(err))
+            m1.metric("Ditemukan Batch", format_int(found))
+            m2.metric("Baru Batch", format_int(saved))
+            m3.metric("Duplikat Batch", format_int(dup))
+            m4.metric("Tidak Valid Batch", format_int(invalid))
+            m5.metric("Error Total", format_int(err))
 
             st.markdown(
                 f"**Total tersimpan:** {format_int(total_saved)} / {format_int(tgt)} &nbsp;|&nbsp; "
@@ -97,17 +129,17 @@ def render(repo) -> None:
         st.session_state["collector_control"] = "RUN"
         st.session_state["active_job_id"] = job_id
 
-        _render_activity_panel(
+        _render_live_monitors(
             status_label="SEDANG MENGAMBIL DATA",
             category=", ".join(cats),
-            source_name="Menyiapkan rotasi sumber...",
+            source_name="Menyiapkan rotasi & parallel engine...",
             batch_num=cp.last_batch_number + 1,
             keyword_summary=", ".join(kws[:3]),
             found=0,
             saved=0,
             dup=0,
             invalid=0,
-            err=0,
+            err=cp.error_total,
             total_saved=cp.saved_total,
             tgt=tgt,
             pct=min(100.0, (cp.saved_total / tgt) * 100.0) if tgt else 0.0,
@@ -123,13 +155,14 @@ def render(repo) -> None:
             source_manager=src_mgr,
             similarity_threshold=float(cfg["similarity_threshold"]),
             max_execution_seconds=int(cfg["max_execution_seconds"]),
+            max_workers=int(cfg.get("max_workers", 4)),
         )
         batch_logs: list[str] = []
         kw_label = ", ".join(kws[:3]) if kws else "world"
 
         def on_before(src, batch_num):
             cat_label = "BERITA" if src["category"] == "NEWS" else ("JURNAL" if src["category"] == "JOURNAL" else "ARTIKEL")
-            _render_activity_panel(
+            _render_live_monitors(
                 status_label=f"SEDANG MENGAMBIL {cat_label}",
                 category=src["category"],
                 source_name=src["name"],
@@ -143,12 +176,14 @@ def render(repo) -> None:
                 total_saved=cp.saved_total,
                 tgt=tgt,
                 pct=min(100.0, (cp.saved_total / tgt) * 100.0) if tgt else 0.0,
+                active_sources=int(src.get("active_sources", 0)),
+                running_sources=int(src.get("running_sources", 1)),
             )
 
         def on_update(prog, info):
             progress_placeholder.progress(prog.percentage / 100.0)
             cat_label = "BERITA" if info.get("category") == "NEWS" else ("JURNAL" if info.get("category") == "JOURNAL" else "ARTIKEL")
-            _render_activity_panel(
+            _render_live_monitors(
                 status_label=f"SEDANG MENGAMBIL {cat_label}",
                 category=info.get("category", "-"),
                 source_name=info["source"],
@@ -158,10 +193,21 @@ def render(repo) -> None:
                 saved=info["saved"],
                 dup=info["duplicate"],
                 invalid=info["invalid"],
-                err=info.get("error", 0),
+                err=prog.error_total,
                 total_saved=prog.saved_total,
                 tgt=prog.target,
                 pct=prog.percentage,
+                active_sources=int(info.get("active_sources", 0)),
+                running_sources=int(info.get("running_sources", 0)),
+                request_count=int(info.get("request_count", 0)),
+                requests_per_min=float(info.get("requests_per_min", 0.0)),
+                total_found=int(info.get("total_found", 0)),
+                total_dup=prog.duplicate_total,
+                total_invalid=prog.invalid_total,
+                records_per_min=float(info.get("records_per_min", 0.0)),
+                avg_source_ms=float(info.get("avg_source_ms", 0.0)),
+                db_save_ms=float(info.get("db_save_ms", 0.0)),
+                elapsed_seconds=float(info.get("elapsed_seconds", 0.0)),
             )
             if info.get("error"):
                 batch_logs.append(f"Batch #{info['batch_number']} [{info['source']} - {info.get('category')}]: ERROR - {info.get('error_message')}")
@@ -169,9 +215,9 @@ def render(repo) -> None:
                 batch_logs.append(
                     f"Batch #{info['batch_number']} [{info['source']} - {info.get('category')}]: ditemukan {info['found']}, "
                     f"baru {info['saved']}, duplikat {info['duplicate']}, tidak valid {info['invalid']} "
-                    f"({format_int(prog.saved_total)}/{format_int(prog.target)} | {prog.percentage:.1f}%)"
+                    f"(Neon {info.get('db_save_ms', 0):.0f} ms | {format_int(prog.saved_total)}/{format_int(prog.target)} | {prog.percentage:.1f}%)"
                 )
-            log_placeholder.code("\n".join(batch_logs[-15:]))
+            log_placeholder.code("\n".join(batch_logs[-18:]))
 
         final_status = bm.run_manual_loop(
             job_id=job_id,
@@ -192,7 +238,7 @@ def render(repo) -> None:
         if not categories:
             st.error("Pilih minimal satu kategori.")
             return
-        job_id = f"job-{uuid.uuid4().hex[:12]}"
+        job_id = f"job_${uuid.uuid4().hex[:12]}".replace("$", "")
         search_kws = expanded or ["world"]
         repo.create_job(job_id, target_count, batch_size, search_kws, categories)
         cp = CheckpointState(job_id=job_id, checked_keywords=search_kws)

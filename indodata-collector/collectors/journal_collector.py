@@ -51,10 +51,11 @@ def fetch_journals(
     if kw_idx >= len(kw_list):
         kw_idx = 0
     query = kw_list[kw_idx]
+    req_limit = max(1, min(int(limit or 50), 100))
     results: list[dict[str, Any]] = []
 
     if "crossref.org" in url:
-        params = {"query": query, "rows": min(limit, 50), "offset": offset}
+        params = {"query": query, "rows": req_limit, "offset": offset}
         resp = requests.get(url, params=params, headers=headers, timeout=timeout)
         resp.raise_for_status()
         items = resp.json().get("message", {}).get("items", [])
@@ -87,15 +88,15 @@ def fetch_journals(
                 "language": str(row.get("language") or "en")[:10],
                 "keywords": (row.get("subject") or [query])[:10],
             })
-        if len(items) == 0:
+        if len(items) < req_limit:
             next_kw = kw_idx + 1
             exhausted = next_kw >= len(kw_list)
             return results, json.dumps({"kw_idx": 0 if exhausted else next_kw, "offset": 0}), exhausted
         return results, json.dumps({"kw_idx": kw_idx, "offset": offset + len(items)}), False
 
     if "openalex.org" in url:
-        page = max(1, offset + 1) if offset == 0 else offset
-        params = {"search": query, "per-page": min(limit, 50), "page": page}
+        page = max(1, offset) if offset >= 1 else 1
+        params = {"search": query, "per-page": req_limit, "page": page}
         resp = requests.get(url, params=params, headers=headers, timeout=timeout)
         resp.raise_for_status()
         items = resp.json().get("results", [])
@@ -125,15 +126,20 @@ def fetch_journals(
                 "language": str(row.get("language") or "en")[:10],
                 "keywords": [c.get("display_name", "") for c in (row.get("concepts") or [])[:8] if c.get("display_name")],
             })
-        if len(items) == 0:
+        if len(items) < req_limit:
             next_kw = kw_idx + 1
             exhausted = next_kw >= len(kw_list)
             return results, json.dumps({"kw_idx": 0 if exhausted else next_kw, "offset": 1}), exhausted
         return results, json.dumps({"kw_idx": kw_idx, "offset": page + 1}), False
 
     if "doaj.org" in url:
-        page = max(1, offset + 1) if offset == 0 else offset
-        resp = requests.get(f"{url.rstrip('/')}/{requests.utils.quote(query)}", params={"page": page, "pageSize": min(limit, 50)}, headers=headers, timeout=timeout)
+        page = max(1, offset) if offset >= 1 else 1
+        resp = requests.get(
+            f"{url.rstrip('/')}/{requests.utils.quote(query)}",
+            params={"page": page, "pageSize": req_limit},
+            headers=headers,
+            timeout=timeout,
+        )
         resp.raise_for_status()
         items = resp.json().get("results", [])
         for row in items:
@@ -164,7 +170,7 @@ def fetch_journals(
                 "language": "en",
                 "keywords": (bib.get("keywords") or [query])[:10],
             })
-        if len(items) == 0:
+        if len(items) < req_limit:
             next_kw = kw_idx + 1
             exhausted = next_kw >= len(kw_list)
             return results, json.dumps({"kw_idx": 0 if exhausted else next_kw, "offset": 1}), exhausted
@@ -174,7 +180,7 @@ def fetch_journals(
         params = {
             "query": query,
             "offset": offset,
-            "limit": min(limit, 50),
+            "limit": req_limit,
             "fields": "title,abstract,url,year,publicationDate,authors,externalIds",
         }
         resp = requests.get(url, params=params, headers=headers, timeout=timeout)
@@ -204,7 +210,7 @@ def fetch_journals(
                 "language": "en",
                 "keywords": [query],
             })
-        if len(items) == 0:
+        if len(items) < req_limit:
             next_kw = kw_idx + 1
             exhausted = next_kw >= len(kw_list)
             return results, json.dumps({"kw_idx": 0 if exhausted else next_kw, "offset": 0}), exhausted

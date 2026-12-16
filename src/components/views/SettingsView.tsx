@@ -60,25 +60,30 @@ export function SettingsView({ settings, onSaveSettings }: SettingsViewProps) {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Ukuran Batch Default</label>
-              <input
-                type="number"
-                min={10}
-                max={2000}
-                value={defaultBatchSize}
-                onChange={(e) => setDefaultBatchSize(Number(e.target.value) || 25)}
-                className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-sky-700"
-              />
+              <label htmlFor="settings-adaptive-batch" className="block text-xs font-medium text-slate-700 mb-1">
+                Adaptive Batch Default
+              </label>
+              <select
+                id="settings-adaptive-batch"
+                value={[100, 250, 500, 1000].includes(defaultBatchSize) ? defaultBatchSize : 250}
+                onChange={(e) => setDefaultBatchSize(Number(e.target.value) || 250)}
+                className="w-full px-3 py-2 text-sm font-mono-num bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-sky-700"
+              >
+                <option value={100}>100 data</option>
+                <option value={250}>250 data</option>
+                <option value={500}>500 data</option>
+                <option value={1000}>1.000 data</option>
+              </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Jeda Rate Limit Antar Sumber (ms)</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Jeda Rate Limit Antar Gelombang (ms)</label>
               <input
                 type="number"
                 min={100}
                 max={30000}
                 step={100}
                 value={rateLimitMs}
-                onChange={(e) => setRateLimitMs(Number(e.target.value) || 1000)}
+                onChange={(e) => setRateLimitMs(Number(e.target.value) || 800)}
                 className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-sky-700"
               />
             </div>
@@ -122,13 +127,13 @@ export function SettingsView({ settings, onSaveSettings }: SettingsViewProps) {
       </section>
 
       <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-3">
-        <h2 className="text-base font-semibold text-slate-900">Paket Proyek Python Streamlit & Neon PostgreSQL</h2>
+        <h2 className="text-base font-semibold text-slate-900">Paket Proyek Python Streamlit & Neon PostgreSQL (Fast Engine)</h2>
         <p className="text-sm text-slate-600 leading-relaxed">
           Seluruh struktur kode Python Streamlit siap deploy ke Streamlit Community Cloud tersedia di direktori{' '}
-          <span className="font-mono-num font-medium text-slate-900">indodata-collector/</span> dengan skema 8 tabel Neon PostgreSQL,
-          deduplikasi 8 lapis berbasis <span className="font-mono-num">UNIQUE CONSTRAINT</span> +{' '}
-          <span className="font-mono-num">ON CONFLICT DO NOTHING</span>, dan unit test lengkap pada{' '}
-          <span className="font-mono-num">tests/test_suite.py</span>.
+          <span className="font-mono-num font-medium text-slate-900">indodata-collector/</span> dengan ThreadPoolExecutor paralel (3–5 worker),{' '}
+          Connection Pool Neon PostgreSQL, bulk deduplikasi, dan{' '}
+          <span className="font-mono-num">bulk_insert_collected_records()</span> berbasis{' '}
+          <span className="font-mono-num">ON CONFLICT DO NOTHING RETURNING</span>.
         </p>
         <pre className="p-4 text-xs font-mono-num bg-slate-900 text-slate-100 rounded-md overflow-x-auto">
 {`# Streamlit Community Cloud Secrets (.streamlit/secrets.toml)

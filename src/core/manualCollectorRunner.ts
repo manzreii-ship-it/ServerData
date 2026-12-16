@@ -1,8 +1,7 @@
-import { validateAndEnrichItem } from './dedupUtils.ts';
+import { validateAndEnrichItem, type ValidatedRecordPayload } from './dedupUtils.ts';
 import {
-  checkAndPersistRecord,
+  bulkCheckAndPersistWave,
   listRecentTitlesForSimilarity,
-  logDuplicate,
   logScrapingError,
   recordSearchHistory,
   saveBatchAndUpdateCheckpoint,
@@ -30,6 +29,22 @@ export interface BatchEventLog {
   message: string;
 }
 
+export interface PerformanceMetrics {
+  activeSources: number;
+  runningSources: number;
+  requestCount: number;
+  requestsPerMin: number;
+  totalFound: number;
+  totalSaved: number;
+  totalDuplicate: number;
+  totalInvalid: number;
+  totalError: number;
+  recordsPerMin: number;
+  avgSourceMs: number;
+  dbSaveMs: number;
+  elapsedSeconds: number;
+}
+
 export interface ActivitySnapshot {
   statusLabel: string;
   category: string;
@@ -45,6 +60,7 @@ export interface ActivitySnapshot {
   totalSaved: number;
   targetCount: number;
   percentage: number;
+  perfMetrics?: PerformanceMetrics;
 }
 
 export type ControlSignal = 'RUN' | 'PAUSE' | 'STOP';
@@ -76,6 +92,130 @@ export function interleaveSourcesByCategory(sources: SourceEntry[]): SourceEntry
   return [...interleaved, ...extras];
 }
 
+export function computeAdaptiveSourceLimit(
+  batchBudget: number,
+  source: SourceEntry,
+  activeWaveSize: number,
+): number {
+  const perShare = Math.max(15, Math.floor(batchBudget / Math.max(1, activeWaveSize)));
+  if (source.sourceType === 'SITEMAP') return Math.min(perShare, 15);
+  if (source.sourceType === 'RSS') return Math.min(perShare, 50);
+  return Math.min(perShare, 100);
+}
+
+interface SourceTelemetry {
+  source: SourceEntry;
+  totalFound: number;
+  totalSaved: number;
+  totalDuplicates: number;
+  totalErrors: number;
+  totalElapsedMs: number;
+  calls: number;
+  lastWavePicked: number;
+  hasNextPage: boolean;
+}
+
+export class SmartSourceScheduler {
+  private telemetry = new Map<string, SourceTelemetry>();
+  private orderedSources: SourceEntry[];
+  private wave = 0;
+
+  constructor(sources: SourceEntry[]) {
+    this.orderedSources = interleaveSourcesByCategory(sources);
+    for (const s of this.orderedSources) {
+      this.telemetry.set(s.id, {
+        source: s,
+        totalFound: 0,
+        totalSaved: 0,
+        totalDuplicates: 0,
+        totalErrors: 0,
+        totalElapsedMs: 0,
+        calls: 0,
+        lastWavePicked: -1,
+        hasNextPage: true,
+      });
+    }
+  }
+
+  private priorityScore(t: SourceTelemetry): number {
+    if (!t.hasNextPage) return -1e9;
+    if (t.calls === 0) return 120;
+    const avgMs = t.totalElapsedMs / t.calls;
+    const newYield = (t.totalSaved + 1) / (t.totalFound + 2);
+    const dupPenalty = (t.totalDuplicates / (t.totalFound + 1)) * 20;
+    const speedBonus = Math.max(0, 25 - avgMs / 400);
+    const errorPenalty = t.totalErrors * 35;
+    const starvationBonus = Math.max(0, this.wave - t.lastWavePicked) * 18;
+    return newYield * 55 + speedBonus + starvationBonus - dupPenalty - errorPenalty;
+  }
+
+  pickNextWave(maxConcurrent: number, exhaustedIds: Set<string>): SourceEntry[] {
+    const candidates = this.orderedSources.filter(
+      (s) => !exhaustedIds.has(s.id) && this.telemetry.get(s.id)?.hasNextPage,
+    );
+    if (candidates.length === 0) return [];
+
+    const waveIdx = this.wave;
+    this.wave += 1;
+
+    const ranked = [...candidates].sort((a, b) => {
+      const ta = this.telemetry.get(a.id)!;
+      const tb = this.telemetry.get(b.id)!;
+      return this.priorityScore(tb) - this.priorityScore(ta);
+    });
+
+    const selected: SourceEntry[] = [];
+    const usedIds = new Set<string>();
+    const cats: DataCategory[] = ['ARTICLE', 'JOURNAL', 'NEWS'];
+    const rotatedCats = [...cats.slice(waveIdx % 3), ...cats.slice(0, waveIdx % 3)];
+
+    // Ensure top source from each active category runs in rotated order
+    for (const cat of rotatedCats) {
+      if (selected.length >= maxConcurrent) break;
+      const match = ranked.find((s) => s.category === cat && !usedIds.has(s.id));
+      if (match) {
+        selected.push(match);
+        usedIds.add(match.id);
+      }
+    }
+
+    // Fill remaining concurrent slots by highest overall priority score
+    for (const s of ranked) {
+      if (selected.length >= maxConcurrent) break;
+      if (!usedIds.has(s.id)) {
+        selected.push(s);
+        usedIds.add(s.id);
+      }
+    }
+
+    for (const s of selected) {
+      const t = this.telemetry.get(s.id);
+      if (t) t.lastWavePicked = this.wave;
+    }
+    return selected;
+  }
+
+  recordOutcome(params: {
+    sourceId: string;
+    found: number;
+    saved: number;
+    duplicates: number;
+    elapsedMs: number;
+    exhausted: boolean;
+    hadError: boolean;
+  }): void {
+    const t = this.telemetry.get(params.sourceId);
+    if (!t) return;
+    t.calls += 1;
+    t.totalFound += params.found;
+    t.totalSaved += params.saved;
+    t.totalDuplicates += params.duplicates;
+    t.totalElapsedMs += params.elapsedMs;
+    if (params.hadError) t.totalErrors += 1;
+    if (params.exhausted) t.hasNextPage = false;
+  }
+}
+
 function getCategoryActivityStatus(category: string): string {
   if (category === 'NEWS') return 'SEDANG MENGAMBIL BERITA';
   if (category === 'JOURNAL') return 'SEDANG MENGAMBIL JURNAL';
@@ -95,19 +235,47 @@ export async function runManualCollectionLoop(params: {
   sources: SourceEntry[];
   settings: CollectorSettings;
   baseKeywordInput: string;
+  maxWorkers?: number;
   getControlSignal: () => ControlSignal;
   onProgress: (job: CollectionJob, checkpoint: CollectionCheckpoint, log?: BatchEventLog) => void;
   onActivityUpdate?: (snapshot: ActivitySnapshot) => void;
 }): Promise<CollectionJob> {
   const { uid, sources, settings, baseKeywordInput, getControlSignal, onProgress, onActivityUpdate } = params;
+  const maxWorkers = Math.max(1, Math.min(params.maxWorkers ?? 4, 5));
   let currentJob = { ...params.job };
   let currentCp = { ...params.checkpoint };
 
-  const filteredSources = sources.filter(
-    (s) => s.isActive && currentJob.categories.includes(s.category),
+  const activeSources = interleaveSourcesByCategory(
+    sources.filter((s) => s.isActive && currentJob.categories.includes(s.category)),
   );
-  const activeSources = interleaveSourcesByCategory(filteredSources);
   const keywordLabel = currentJob.keywords.slice(0, 3).join(', ') || 'world';
+
+  const runStartMs = performance.now();
+  const baselineSaved = currentJob.savedCount;
+  let requestCount = 0;
+  let cumulativeSourceMs = 0;
+  let completedFetches = 0;
+  let lastDbSaveMs = 0;
+
+  const buildPerfMetrics = (runningSources: number): PerformanceMetrics => {
+    const elapsedSeconds = Math.max(0.05, (performance.now() - runStartMs) / 1000);
+    const sessionSaved = Math.max(0, currentJob.savedCount - baselineSaved);
+    return {
+      activeSources: activeSources.length,
+      runningSources,
+      requestCount,
+      requestsPerMin: Number(((requestCount / elapsedSeconds) * 60).toFixed(1)),
+      totalFound: currentJob.foundCount,
+      totalSaved: currentJob.savedCount,
+      totalDuplicate: currentJob.duplicateCount,
+      totalInvalid: currentJob.invalidCount,
+      totalError: currentJob.errorCount,
+      recordsPerMin: Number(((sessionSaved / elapsedSeconds) * 60).toFixed(1)),
+      avgSourceMs: completedFetches > 0 ? Math.round(cumulativeSourceMs / completedFetches) : 0,
+      dbSaveMs: lastDbSaveMs,
+      elapsedSeconds: Number(elapsedSeconds.toFixed(1)),
+    };
+  };
 
   if (activeSources.length === 0) {
     const msg = 'Tidak ada sumber aktif untuk kategori yang dipilih.';
@@ -120,10 +288,10 @@ export async function runManualCollectionLoop(params: {
   onActivityUpdate?.({
     statusLabel: 'SEDANG MENGAMBIL DATA',
     category: currentJob.categories.join(', '),
-    sourceName: 'Menyiapkan rotasi sumber...',
+    sourceName: `Menyiapkan ${Math.min(maxWorkers, activeSources.length)} worker paralel...`,
     batchNumber: currentCp.lastBatchNumber + 1,
     keywordLabel,
-    found: 0,
+    found: currentJob.foundCount,
     saved: currentJob.savedCount,
     duplicate: currentJob.duplicateCount,
     invalid: currentJob.invalidCount,
@@ -132,6 +300,7 @@ export async function runManualCollectionLoop(params: {
     totalSaved: currentJob.savedCount,
     targetCount: currentJob.targetCount,
     percentage: calcPct(currentJob.savedCount, currentJob.targetCount),
+    perfMetrics: buildPerfMetrics(0),
   });
 
   const recentTitles = await listRecentTitlesForSimilarity(uid);
@@ -141,13 +310,23 @@ export async function runManualCollectionLoop(params: {
   };
 
   const sourceList = activeSources.map((s) => ({ ...s }));
+  const sourceIndexById = new Map<string, number>(sourceList.map((s, idx) => [s.id, idx]));
   const sourceCursors = new Map<string, string>(sourceList.map((s) => [s.id, s.lastCursor || '']));
   const exhaustedIds = new Set<string>();
+  const scheduler = new SmartSourceScheduler(sourceList);
   const failedNewsSources: Array<{ name: string; error: string }> = [];
   let succeededNewsCount = 0;
-
-  let sourceIdx = currentCp.lastSourceIndex % sourceList.length;
   let batchNum = currentCp.lastBatchNumber;
+
+  interface WaveFetchOutcome {
+    source: SourceEntry;
+    rawItems: RawScrapedItem[];
+    nextCursor: string;
+    exhausted: boolean;
+    elapsedMs: number;
+    errorMessage: string | null;
+    statusCode: number;
+  }
 
   while (currentJob.savedCount < currentJob.targetCount) {
     const sig = getControlSignal();
@@ -181,85 +360,185 @@ export async function runManualCollectionLoop(params: {
       return currentJob;
     }
 
-    const src = sourceList[sourceIdx];
-    const nextIdx = (sourceIdx + 1) % sourceList.length;
-    sourceIdx = nextIdx;
-
-    if (exhaustedIds.has(src.id)) {
+    const waveSources = scheduler.pickNextWave(maxWorkers, exhaustedIds);
+    if (waveSources.length === 0) {
+      exhaustedIds.clear();
+      sourceList.forEach((s) => exhaustedIds.add(s.id));
       continue;
     }
 
-    batchNum += 1;
-    const cursor = sourceCursors.get(src.id) || '';
-    const remainingTarget = currentJob.targetCount - currentJob.savedCount;
-    const fetchLimit = Math.min(currentJob.batchSize, Math.max(20, remainingTarget), 50);
+    const remainingTarget = Math.max(0, currentJob.targetCount - currentJob.savedCount);
+    const waveCats = Array.from(new Set(waveSources.map((s) => s.category))).join(', ');
+    const waveNames = waveSources.map((s) => s.name).join(' · ');
 
     onActivityUpdate?.({
-      statusLabel: getCategoryActivityStatus(src.category),
-      category: src.category,
-      sourceName: src.name,
-      batchNumber: batchNum,
+      statusLabel: waveSources.length === 1 ? getCategoryActivityStatus(waveSources[0].category) : 'SEDANG MENGAMBIL PARALEL',
+      category: waveCats,
+      sourceName: waveNames,
+      batchNumber: batchNum + 1,
       keywordLabel,
-      found: 0,
-      saved: 0,
-      duplicate: 0,
-      invalid: 0,
-      error: 0,
+      found: currentJob.foundCount,
+      saved: currentJob.savedCount,
+      duplicate: currentJob.duplicateCount,
+      invalid: currentJob.invalidCount,
+      error: currentJob.errorCount,
       errorMessage: '',
       totalSaved: currentJob.savedCount,
       targetCount: currentJob.targetCount,
       percentage: calcPct(currentJob.savedCount, currentJob.targetCount),
+      perfMetrics: buildPerfMetrics(waveSources.length),
     });
 
-    try {
-      const resp = await fetch('/api/scrape/batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          source: {
-            name: src.name,
-            category: src.category,
-            sourceType: src.sourceType,
-            url: src.url,
-          },
-          keywords: currentJob.keywords,
-          cursor,
-          limit: fetchLimit,
-          respectRobotsTxt: settings.respectRobotsTxt,
-        }),
-      });
+    // 1. Parallel fetch wave across 1..5 independent sources
+    const waveOutcomes: WaveFetchOutcome[] = await Promise.all(
+      waveSources.map(async (src): Promise<WaveFetchOutcome> => {
+        const fetchLimit = computeAdaptiveSourceLimit(
+          Math.min(currentJob.batchSize, Math.max(waveSources.length * 15, remainingTarget)),
+          src,
+          waveSources.length,
+        );
+        const cursor = sourceCursors.get(src.id) || '';
+        const t0 = performance.now();
+        requestCount += 1;
+        try {
+          const resp = await fetch('/api/scrape/batch', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              source: {
+                name: src.name,
+                category: src.category,
+                sourceType: src.sourceType,
+                url: src.url,
+              },
+              keywords: currentJob.keywords,
+              cursor,
+              limit: fetchLimit,
+              respectRobotsTxt: settings.respectRobotsTxt,
+            }),
+          });
+          const data = (await resp.json()) as {
+            items?: RawScrapedItem[];
+            nextCursor?: string;
+            exhausted?: boolean;
+            elapsedMs?: number;
+            sourceError?: { message: string; statusCode: number };
+          };
+          const elapsedMs = data.elapsedMs ?? Math.round(performance.now() - t0);
+          cumulativeSourceMs += elapsedMs;
+          completedFetches += 1;
 
-      const data = (await resp.json()) as {
-        items?: RawScrapedItem[];
-        nextCursor?: string;
-        exhausted?: boolean;
-        sourceError?: { message: string; statusCode: number };
-      };
+          if (data.sourceError) {
+            return {
+              source: src,
+              rawItems: [],
+              nextCursor: 'error',
+              exhausted: true,
+              elapsedMs,
+              errorMessage: data.sourceError.message,
+              statusCode: data.sourceError.statusCode || 502,
+            };
+          }
+          const rawItems = data.items || [];
+          return {
+            source: src,
+            rawItems,
+            nextCursor: data.nextCursor || '',
+            exhausted: data.exhausted === true || (rawItems.length === 0 && data.exhausted !== false),
+            elapsedMs,
+            errorMessage: null,
+            statusCode: resp.status,
+          };
+        } catch (err) {
+          const elapsedMs = Math.round(performance.now() - t0);
+          cumulativeSourceMs += elapsedMs;
+          completedFetches += 1;
+          return {
+            source: src,
+            rawItems: [],
+            nextCursor: 'error',
+            exhausted: true,
+            elapsedMs,
+            errorMessage: err instanceof Error ? err.message : 'Kesalahan jaringan sumber.',
+            statusCode: 0,
+          };
+        }
+      }),
+    );
 
-      if (data.sourceError) {
+    // 2. Validate & enrich all raw items across the wave in parallel
+    const validatedAll: Array<{ sourceId: string; payload: ValidatedRecordPayload }> = [];
+    const invalidBySource = new Map<string, number>();
+
+    await Promise.all(
+      waveOutcomes.map(async (outcome) => {
+        if (outcome.errorMessage) return;
+        let invalidCount = 0;
+        const validations = await Promise.all(outcome.rawItems.map((raw) => validateAndEnrichItem(raw)));
+        for (const v of validations) {
+          if (v.valid) {
+            validatedAll.push({ sourceId: outcome.source.id, payload: v.payload });
+          } else {
+            invalidCount += 1;
+          }
+        }
+        invalidBySource.set(outcome.source.id, invalidCount);
+      }),
+    );
+
+    // 3. Bulk deduplicate + bulk atomic Firestore writeBatch across the entire wave
+    const bulkPersist = await bulkCheckAndPersistWave(
+      uid,
+      currentJob.id,
+      validatedAll,
+      sessionCache,
+      settings.similarityThreshold,
+      Math.max(0, currentJob.targetCount - currentJob.savedCount),
+    );
+    lastDbSaveMs = bulkPersist.dbSaveMs;
+
+    // 4. Persist per-source stats, error logs, and checkpoints cleanly
+    for (const outcome of waveOutcomes) {
+      const src = outcome.source;
+      const nextIdx = ((sourceIndexById.get(src.id) ?? 0) + 1) % sourceList.length;
+      batchNum += 1;
+
+      if (outcome.errorMessage) {
         exhaustedIds.add(src.id);
         if (src.category === 'NEWS') {
-          failedNewsSources.push({ name: src.name, error: data.sourceError.message });
+          failedNewsSources.push({ name: src.name, error: outcome.errorMessage });
         }
-        await logScrapingError(uid, {
-          jobId: currentJob.id,
+        scheduler.recordOutcome({
           sourceId: src.id,
-          sourceName: src.name,
-          url: src.url,
-          errorMessage: data.sourceError.message,
-          statusCode: data.sourceError.statusCode || 502,
-        });
-        await updateSourceStats(uid, src, {
           found: 0,
           saved: 0,
-          duplicate: 0,
-          error: 1,
-          lastError: data.sourceError.message,
+          duplicates: 0,
+          elapsedMs: outcome.elapsedMs,
+          exhausted: true,
+          hadError: true,
         });
-        src.errorCount += 1;
-        src.lastError = data.sourceError.message;
 
-        const errMsg = `Sumber ${src.name} (${src.category}) gagal: ${data.sourceError.message}. Beralih ke sumber berikutnya.`;
+        await Promise.all([
+          logScrapingError(uid, {
+            jobId: currentJob.id,
+            sourceId: src.id,
+            sourceName: src.name,
+            url: src.url,
+            errorMessage: outcome.errorMessage,
+            statusCode: outcome.statusCode,
+          }),
+          updateSourceStats(uid, src, {
+            found: 0,
+            saved: 0,
+            duplicate: 0,
+            error: 1,
+            lastError: outcome.errorMessage,
+          }),
+        ]);
+        src.errorCount += 1;
+        src.lastError = outcome.errorMessage;
+
+        const errMsg = `Sumber ${src.name} (${src.category}) gagal (${outcome.elapsedMs} ms): ${outcome.errorMessage}`;
         const updated = await saveBatchAndUpdateCheckpoint(uid, currentJob, currentCp, {
           batchNumber: batchNum,
           sourceId: src.id,
@@ -278,6 +557,7 @@ export async function runManualCollectionLoop(params: {
         });
         currentJob = updated.job;
         currentCp = updated.checkpoint;
+
         onActivityUpdate?.({
           statusLabel: getCategoryActivityStatus(src.category),
           category: src.category,
@@ -289,10 +569,11 @@ export async function runManualCollectionLoop(params: {
           duplicate: 0,
           invalid: 0,
           error: 1,
-          errorMessage: data.sourceError.message,
+          errorMessage: outcome.errorMessage,
           totalSaved: currentJob.savedCount,
           targetCount: currentJob.targetCount,
           percentage: calcPct(currentJob.savedCount, currentJob.targetCount),
+          perfMetrics: buildPerfMetrics(0),
         });
         onProgress(currentJob, currentCp, {
           batchNumber: batchNum,
@@ -303,7 +584,7 @@ export async function runManualCollectionLoop(params: {
           duplicate: 0,
           invalid: 0,
           error: 1,
-          message: data.sourceError.message,
+          message: errMsg,
         });
         continue;
       }
@@ -312,83 +593,55 @@ export async function runManualCollectionLoop(params: {
         succeededNewsCount += 1;
       }
 
-      const rawItems = data.items || [];
-      const nextCursor = data.nextCursor || '';
-      if (nextCursor) {
-        sourceCursors.set(src.id, nextCursor);
+      if (outcome.nextCursor) {
+        sourceCursors.set(src.id, outcome.nextCursor);
       }
-      if (data.exhausted === true || (rawItems.length === 0 && data.exhausted !== false)) {
+      if (outcome.exhausted) {
         exhaustedIds.add(src.id);
       }
 
-      let savedCount = 0;
-      let articleSaved = 0;
-      let journalSaved = 0;
-      let newsSaved = 0;
-      let duplicateCount = 0;
-      let invalidCount = 0;
+      const summary = bulkPersist.perSource.get(src.id) || {
+        saved: 0,
+        articleSaved: 0,
+        journalSaved: 0,
+        newsSaved: 0,
+        duplicate: 0,
+      };
+      const invalidCount = invalidBySource.get(src.id) ?? 0;
 
-      for (const raw of rawItems) {
-        if (getControlSignal() !== 'RUN') break;
-        if (savedCount >= remainingTarget) break;
-
-        const validation = await validateAndEnrichItem(raw);
-        if (!validation.valid) {
-          invalidCount += 1;
-          continue;
-        }
-
-        const res = await checkAndPersistRecord(
-          uid,
-          currentJob.id,
-          validation.payload,
-          sessionCache,
-          settings.similarityThreshold,
-        );
-        if (res.status === 'DUPLICATE') {
-          duplicateCount += 1;
-          await logDuplicate(uid, {
-            jobId: currentJob.id,
-            title: validation.payload.title,
-            sourceName: validation.payload.sourceName,
-            category: validation.payload.category,
-            matchType: res.matchType,
-            matchedRecordId: res.matchedRecordId,
-            similarityScore: res.similarityScore,
-            originalUrl: validation.payload.originalUrl,
-          });
-          continue;
-        }
-
-        savedCount += 1;
-        if (validation.payload.category === 'ARTICLE') articleSaved += 1;
-        else if (validation.payload.category === 'JOURNAL') journalSaved += 1;
-        else if (validation.payload.category === 'NEWS') newsSaved += 1;
-      }
+      scheduler.recordOutcome({
+        sourceId: src.id,
+        found: outcome.rawItems.length,
+        saved: summary.saved,
+        duplicates: summary.duplicate,
+        elapsedMs: outcome.elapsedMs,
+        exhausted: outcome.exhausted,
+        hadError: false,
+      });
 
       await updateSourceStats(uid, src, {
-        found: rawItems.length,
-        saved: savedCount,
-        duplicate: duplicateCount,
+        found: outcome.rawItems.length,
+        saved: summary.saved,
+        duplicate: summary.duplicate,
         error: 0,
-        lastCursor: nextCursor || src.lastCursor,
+        lastCursor: outcome.nextCursor || src.lastCursor,
       });
-      src.foundCount += rawItems.length;
-      src.savedCount += savedCount;
-      src.duplicateCount += duplicateCount;
-      src.lastCursor = nextCursor || src.lastCursor;
+      src.foundCount += outcome.rawItems.length;
+      src.savedCount += summary.saved;
+      src.duplicateCount += summary.duplicate;
+      src.lastCursor = outcome.nextCursor || src.lastCursor;
 
-      const batchMessage = `Batch #${batchNum} [${src.name} - ${src.category}]: ditemukan ${rawItems.length}, baru ${savedCount}, duplikat ${duplicateCount}, tidak valid ${invalidCount}.`;
+      const batchMessage = `Batch #${batchNum} [${src.name} - ${src.category} | ${outcome.elapsedMs} ms]: ditemukan ${outcome.rawItems.length}, baru ${summary.saved}, duplikat ${summary.duplicate}, tidak valid ${invalidCount}.`;
       const updated = await saveBatchAndUpdateCheckpoint(uid, currentJob, currentCp, {
         batchNumber: batchNum,
         sourceId: src.id,
         sourceName: src.name,
-        foundCount: rawItems.length,
-        savedCount,
-        articleSaved,
-        journalSaved,
-        newsSaved,
-        duplicateCount,
+        foundCount: outcome.rawItems.length,
+        savedCount: summary.saved,
+        articleSaved: summary.articleSaved,
+        journalSaved: summary.journalSaved,
+        newsSaved: summary.newsSaved,
+        duplicateCount: summary.duplicate,
         invalidCount,
         errorCount: 0,
         status: 'COMPLETED',
@@ -397,85 +650,39 @@ export async function runManualCollectionLoop(params: {
       });
       currentJob = updated.job;
       currentCp = updated.checkpoint;
+
       onActivityUpdate?.({
         statusLabel: getCategoryActivityStatus(src.category),
         category: src.category,
         sourceName: src.name,
         batchNumber: batchNum,
         keywordLabel,
-        found: rawItems.length,
-        saved: savedCount,
-        duplicate: duplicateCount,
+        found: outcome.rawItems.length,
+        saved: summary.saved,
+        duplicate: summary.duplicate,
         invalid: invalidCount,
         error: 0,
         errorMessage: '',
         totalSaved: currentJob.savedCount,
         targetCount: currentJob.targetCount,
         percentage: calcPct(currentJob.savedCount, currentJob.targetCount),
+        perfMetrics: buildPerfMetrics(0),
       });
       onProgress(currentJob, currentCp, {
         batchNumber: batchNum,
         sourceName: src.name,
         category: src.category,
-        found: rawItems.length,
-        saved: savedCount,
-        duplicate: duplicateCount,
+        found: outcome.rawItems.length,
+        saved: summary.saved,
+        duplicate: summary.duplicate,
         invalid: invalidCount,
         error: 0,
         message: batchMessage,
       });
+    }
 
-      if (settings.rateLimitMs > 0 && currentJob.savedCount < currentJob.targetCount) {
-        await new Promise((r) => setTimeout(r, Math.min(settings.rateLimitMs, 3000)));
-      }
-    } catch (err) {
-      exhaustedIds.add(src.id);
-      const errMsg = err instanceof Error ? err.message : 'Kesalahan jaringan batch.';
-      if (src.category === 'NEWS') {
-        failedNewsSources.push({ name: src.name, error: errMsg });
-      }
-      await logScrapingError(uid, {
-        jobId: currentJob.id,
-        sourceId: src.id,
-        sourceName: src.name,
-        url: src.url,
-        errorMessage: errMsg,
-        statusCode: 0,
-      });
-      await updateSourceStats(uid, src, {
-        found: 0,
-        saved: 0,
-        duplicate: 0,
-        error: 1,
-        lastError: errMsg,
-      });
-      onActivityUpdate?.({
-        statusLabel: getCategoryActivityStatus(src.category),
-        category: src.category,
-        sourceName: src.name,
-        batchNumber: batchNum,
-        keywordLabel,
-        found: 0,
-        saved: 0,
-        duplicate: 0,
-        invalid: 0,
-        error: 1,
-        errorMessage: errMsg,
-        totalSaved: currentJob.savedCount,
-        targetCount: currentJob.targetCount,
-        percentage: calcPct(currentJob.savedCount, currentJob.targetCount),
-      });
-      onProgress(currentJob, currentCp, {
-        batchNumber: batchNum,
-        sourceName: src.name,
-        category: src.category,
-        found: 0,
-        saved: 0,
-        duplicate: 0,
-        invalid: 0,
-        error: 1,
-        message: errMsg,
-      });
+    if (settings.rateLimitMs > 0 && currentJob.savedCount < currentJob.targetCount) {
+      await new Promise((r) => setTimeout(r, Math.min(settings.rateLimitMs, 1500)));
     }
   }
 

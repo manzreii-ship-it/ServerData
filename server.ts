@@ -371,7 +371,8 @@ async function scrapeSource(params: {
   const kwList = params.keywords.map((k) => k.trim()).filter((k) => k.length > 0 && k !== '*');
   const effectiveKeywords = kwList.length > 0 ? kwList : ['world'];
   const kwLower = kwList.map((k) => k.toLowerCase());
-  const limit = Math.min(Math.max(params.limit || 25, 1), 50);
+  const maxLimit = params.sourceType === 'RSS' ? 50 : 100;
+  const limit = Math.min(Math.max(params.limit || 25, 1), maxLimit);
 
   if (params.sourceType === 'RSS') {
     const xmlText = await fetchTextWithTimeout(parsedUrl.toString());
@@ -856,6 +857,7 @@ async function startServer() {
   });
 
   app.post('/api/scrape/batch', async (req, res) => {
+    const startedAt = performance.now();
     try {
       const body = req.body as Record<string, unknown>;
       const source = body.source as Record<string, unknown> | undefined;
@@ -891,7 +893,10 @@ async function startServer() {
         respectRobotsTxt,
       });
 
-      res.json(result);
+      res.json({
+        ...result,
+        elapsedMs: Math.round(performance.now() - startedAt),
+      });
     } catch (error) {
       const statusCode =
         typeof (error as { statusCode?: number }).statusCode === 'number'
@@ -902,6 +907,7 @@ async function startServer() {
         items: [],
         nextCursor: 'error',
         exhausted: true,
+        elapsedMs: Math.round(performance.now() - startedAt),
         sourceError: {
           message,
           statusCode,

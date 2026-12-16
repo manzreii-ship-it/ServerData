@@ -1,6 +1,7 @@
 import io
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -10,7 +11,13 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from collectors.rss_collector import fetch_rss_paginated
-from collectors.source_manager import interleave_sources_by_category
+from collectors.source_manager import (
+    SmartSourceScheduler,
+    SourceManager,
+    compute_adaptive_source_limit,
+    interleave_sources_by_category,
+)
+from config.settings import ADAPTIVE_BATCH_PRESETS
 from core.batch_manager import BatchManager
 from core.checkpoint import CheckpointState
 from core.deduplication import compute_title_similarity
@@ -22,13 +29,15 @@ from core.validation import validate_and_enrich_record
 class InMemoryRepoStub:
     """In-memory relational repository stub mirroring Neon PostgreSQL unique constraints and checkpoint tables."""
 
-    def __init__(self):
+    def __init__(self, simulated_query_ms: float = 0.0):
         self.records: list[dict] = []
         self.jobs: dict[str, dict] = {}
         self.checkpoints: dict[str, CheckpointState] = {}
         self.batches: list[dict] = []
         self.duplicate_logs: list[dict] = []
         self.errors: list[dict] = []
+        self.simulated_query_ms = simulated_query_ms
+        self.db_round_trips = 0
         self.sources: list[dict] = [
             {"id": 1, "name": "Journal Src 1", "category": "JOURNAL", "source_type": "API", "url": "https://j1.example", "is_active": True},
             {"id": 2, "name": "Journal Src 2", "category": "JOURNAL", "source_type": "API", "url": "https://j2.example", "is_active": True},
@@ -45,6 +54,11 @@ class InMemoryRepoStub:
             "content_hash": set(),
         }
 
+    def _tick_db(self):
+        self.db_round_trips += 1
+        if self.simulated_query_ms > 0:
+            time.sleep(self.simulated_query_ms / 1000.0)
+
     def list_sources(self, active_only: bool = False):
         return [s for s in self.sources if not active_only or s["is_active"]]
 
@@ -52,6 +66,7 @@ class InMemoryRepoStub:
         return [{"id": r["id"], "title": r["title"], "published_at": r["published_at"]} for r in self.records[-limit:]]
 
     def find_existing_duplicate(self, item: dict):
+        self._tick_db()
         mapping = [
             ("DOI", "doi"),
             ("ORIGINAL_URL", "original_url"),
@@ -67,10 +82,41 @@ class InMemoryRepoStub:
                 return label, 1
         return None, None
 
+    def bulk_find_existing_duplicates(self, items: list[dict]):
+        self._tick_db()
+        mapping = [
+            ("DOI", "doi"),
+            ("ORIGINAL_URL", "original_url"),
+            ("CANONICAL_URL", "canonical_url"),
+            ("NORMALIZED_URL", "normalized_url"),
+            ("GUID", "guid"),
+            ("TITLE_DATE", "title_date_key"),
+            ("CONTENT_HASH", "content_hash"),
+        ]
+        matches = {}
+        for idx, item in enumerate(items):
+            for label, field in mapping:
+                val = item.get(field)
+                if val and val in self._unique_sets[field]:
+                    matches[idx] = (label, 1)
+                    break
+        return matches
+
     def insert_collected_record(self, item: dict):
-        dup, _ = self.find_existing_duplicate(item)
-        if dup:
-            return None
+        self._tick_db()
+        mapping = [
+            ("DOI", "doi"),
+            ("ORIGINAL_URL", "original_url"),
+            ("CANONICAL_URL", "canonical_url"),
+            ("NORMALIZED_URL", "normalized_url"),
+            ("GUID", "guid"),
+            ("TITLE_DATE", "title_date_key"),
+            ("CONTENT_HASH", "content_hash"),
+        ]
+        for _label, field in mapping:
+            val = item.get(field)
+            if val and val in self._unique_sets[field]:
+                return None
         rec_id = len(self.records) + 1
         for field in self._unique_sets:
             if item.get(field):
@@ -78,8 +124,33 @@ class InMemoryRepoStub:
         self.records.append({"id": rec_id, **item})
         return rec_id
 
+    def bulk_insert_collected_records(self, items: list[dict]):
+        if not items:
+            return []
+        self._tick_db()
+        persisted = []
+        for item in items:
+            conflict = False
+            for field in self._unique_sets:
+                val = item.get(field)
+                if val and val in self._unique_sets[field]:
+                    conflict = True
+                    break
+            if conflict:
+                continue
+            rec_id = len(self.records) + 1
+            for field in self._unique_sets:
+                if item.get(field):
+                    self._unique_sets[field].add(item[field])
+            self.records.append({"id": rec_id, **item})
+            persisted.append({"id": rec_id, "content_hash": item["content_hash"]})
+        return persisted
+
     def log_duplicate(self, **kwargs):
         self.duplicate_logs.append(kwargs)
+
+    def bulk_log_duplicates(self, entries: list[dict]):
+        self.duplicate_logs.extend(entries)
 
     def log_error(self, **kwargs):
         self.errors.append(kwargs)
@@ -307,6 +378,99 @@ class IndoDataMandatoryTests(unittest.TestCase):
 
         interleaved = interleave_sources_by_category(InMemoryRepoStub().sources)
         self.assertEqual([s["category"] for s in interleaved[:3]], ["ARTICLE", "JOURNAL", "NEWS"])
+
+    def test_11_fast_collection_engine_parallel_bulk_and_benchmark(self):
+        # 1. Adaptive batch presets & capability split (never ask 1.000 from 1 site)
+        self.assertEqual(ADAPTIVE_BATCH_PRESETS, [100, 250, 500, 1000])
+        self.assertEqual(compute_adaptive_source_limit(1000, {"source_type": "RSS"}, 4), 50)
+        self.assertEqual(compute_adaptive_source_limit(1000, {"source_type": "SITEMAP"}, 4), 15)
+        self.assertEqual(compute_adaptive_source_limit(1000, {"source_type": "API"}, 4), 100)
+
+        # 2. Bulk DB insert vs sequential single-row insert (with simulated 1.5ms DB latency)
+        sample_items = [
+            {
+                "title": f"Fast Engine Verified Record Number {i}",
+                "description": f"Summary {i}",
+                "content": f"Content {i}",
+                "category": "JOURNAL",
+                "source_name": "Crossref Scientific Works",
+                "original_url": f"https://example.org/fast/{i}",
+                "published_at": "2026-12-12",
+            }
+            for i in range(60)
+        ]
+        # Add 10 duplicates into the batch
+        mixed_items = sample_items + sample_items[:10]
+
+        seq_repo = InMemoryRepoStub(simulated_query_ms=1.5)
+        t_seq_start = time.monotonic()
+        seq_saved = 0
+        for raw in mixed_items:
+            ok, rec, _ = validate_and_enrich_record(raw, job_id="bench-seq")
+            if ok and seq_repo.insert_collected_record(rec) is not None:
+                seq_saved += 1
+        seq_ms = (time.monotonic() - t_seq_start) * 1000.0
+
+        bulk_repo = InMemoryRepoStub(simulated_query_ms=1.5)
+        bulk_repo.create_job("bench-bulk", 500, 250, ["CONFLICT"], ["JOURNAL"])
+        bm = BatchManager(repo=bulk_repo, source_manager=FakeSourceManager(), max_workers=4)
+        cp = CheckpointState(job_id="bench-bulk")
+        t_bulk_start = time.monotonic()
+        bulk_stats, _ = bm.process_single_batch("bench-bulk", 500, 250, cp, mixed_items, "Crossref Scientific Works")
+        bulk_ms = (time.monotonic() - t_bulk_start) * 1000.0
+
+        self.assertEqual(seq_saved, 60)
+        self.assertEqual(bulk_stats["saved"], 60)
+        self.assertEqual(bulk_stats["duplicate"], 10)
+        # Bulk lookup + bulk insert uses far fewer DB round-trips than 70 single-row inserts
+        self.assertLess(bulk_repo.db_round_trips, seq_repo.db_round_trips)
+        self.assertLess(bulk_ms, seq_ms)
+
+        # 3. Parallel fetching (max_workers capped at 5) + error isolation across 4 hosts
+        sm = SourceManager(rate_limit_seconds=0.0, respect_robots_txt=False)
+        test_sources = [
+            {"name": "Art 1", "category": "ARTICLE", "source_type": "API", "url": "https://h1.example/a", "is_active": True},
+            {"name": "Jour 1", "category": "JOURNAL", "source_type": "API", "url": "https://h2.example/j", "is_active": True},
+            {"name": "News 1", "category": "NEWS", "source_type": "RSS", "url": "https://h3.example/n", "is_active": True},
+            {"name": "News Err", "category": "NEWS", "source_type": "RSS", "url": "https://h4.example/err", "is_active": True},
+        ]
+
+        def fake_fetch(source, keywords, cursor="", limit=50):
+            time.sleep(0.05)
+            if "Err" in source["name"]:
+                raise RuntimeError("HTTP 503 Timeout")
+            return ([{"title": f"Parallel {source['name']} Item", "original_url": source["url"] + "/1"}], "c2", False)
+
+        with patch.object(sm, "fetch_from_source", side_effect=fake_fetch):
+            t_par = time.monotonic()
+            outcomes = sm.fetch_sources_parallel(
+                test_sources,
+                keywords=["CONFLICT"],
+                cursors={},
+                limits={s["name"]: 25 for s in test_sources},
+                max_workers=12,  # must clamp safely <= 5
+            )
+            par_ms = (time.monotonic() - t_par) * 1000.0
+
+        self.assertEqual(len(outcomes), 4)
+        self.assertLess(par_ms, 150.0)  # 4 x 50ms in parallel << 200ms sequential
+        ok_outcomes = [o for o in outcomes if o["error"] is None]
+        err_outcomes = [o for o in outcomes if o["error"] is not None]
+        self.assertEqual(len(ok_outcomes), 3)
+        self.assertEqual(len(err_outcomes), 1)
+
+        # 4. SmartSourceScheduler prioritizes productive/fast sources while preserving category fairness
+        scheduler = SmartSourceScheduler(test_sources[:3] + [
+            {"name": "News SlowDup", "category": "NEWS", "source_type": "RSS", "url": "https://h5.example/n2", "is_active": True},
+        ])
+        wave1 = scheduler.pick_next_wave(max_concurrent=3, exhausted_names=set())
+        self.assertEqual({s["category"] for s in wave1}, {"ARTICLE", "JOURNAL", "NEWS"})
+        scheduler.record_outcome("News 1", found=50, saved=48, duplicates=2, elapsed_ms=180.0, exhausted=False, had_error=False)
+        scheduler.record_outcome("News SlowDup", found=50, saved=5, duplicates=45, elapsed_ms=3500.0, exhausted=False, had_error=False)
+        self.assertGreater(
+            scheduler.telemetry["News 1"].priority_score(2),
+            scheduler.telemetry["News SlowDup"].priority_score(2),
+        )
 
 
 if __name__ == "__main__":

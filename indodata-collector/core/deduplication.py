@@ -149,3 +149,82 @@ class MultiLayerDeduplicator:
                 "title": item.get("title", ""),
                 "published_at": item.get("published_at", ""),
             })
+
+    def check_batch_duplicates(
+        self, items: list[dict[str, Any]], repo=None
+    ) -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], str, int | None, float]]]:
+        """
+        Batch-deduplicate a list of validated items:
+        1. Intra-batch + in-memory 8-layer & inverted-index title similarity checks.
+        2. Single bulk DB lookup via repo.bulk_find_existing_duplicates(candidates).
+        Returns (unique_items, duplicate_tuples).
+        """
+        candidates: list[dict[str, Any]] = []
+        duplicates: list[tuple[dict[str, Any], str, int | None, float]] = []
+
+        # Intra-batch transient sets so clones within the same batch are also caught
+        batch_dois: set[str] = set()
+        batch_urls: set[str] = set()
+        batch_guids: set[str] = set()
+        batch_tds: set[str] = set()
+        batch_hashes: set[str] = set()
+
+        for item in items:
+            is_dup, m_type, m_id, sim_score = self.check_duplicate(item, repo=None)
+            if not is_dup:
+                doi = item.get("doi") or ""
+                guid = item.get("guid") or ""
+                td_key = item.get("title_date_key") or ""
+                c_hash = item.get("content_hash") or ""
+                urls = [u for u in (item.get("original_url"), item.get("canonical_url"), item.get("normalized_url")) if u]
+
+                if doi and doi in batch_dois:
+                    is_dup, m_type, m_id, sim_score = True, "DOI", None, 1.0
+                elif any(u in batch_urls for u in urls):
+                    is_dup, m_type, m_id, sim_score = True, "ORIGINAL_URL", None, 1.0
+                elif guid and guid in batch_guids:
+                    is_dup, m_type, m_id, sim_score = True, "GUID", None, 1.0
+                elif td_key and td_key in batch_tds:
+                    is_dup, m_type, m_id, sim_score = True, "TITLE_DATE", None, 1.0
+                elif c_hash and c_hash in batch_hashes:
+                    is_dup, m_type, m_id, sim_score = True, "CONTENT_HASH", None, 1.0
+
+            if is_dup:
+                duplicates.append((item, m_type or "CONTENT_HASH", m_id, sim_score))
+                continue
+
+            if item.get("doi"):
+                batch_dois.add(item["doi"])
+            for u in (item.get("original_url"), item.get("canonical_url"), item.get("normalized_url")):
+                if u:
+                    batch_urls.add(u)
+            if item.get("guid"):
+                batch_guids.add(item["guid"])
+            if item.get("title_date_key"):
+                batch_tds.add(item["title_date_key"])
+            if item.get("content_hash"):
+                batch_hashes.add(item["content_hash"])
+            candidates.append(item)
+
+        if not candidates or repo is None:
+            return candidates, duplicates
+
+        if hasattr(repo, "bulk_find_existing_duplicates"):
+            db_matches = repo.bulk_find_existing_duplicates(candidates)
+        else:
+            db_matches = {}
+            for idx, item in enumerate(candidates):
+                dt, did = repo.find_existing_duplicate(item)
+                if dt:
+                    db_matches[idx] = (dt, did)
+
+        unique_items: list[dict[str, Any]] = []
+        for idx, item in enumerate(candidates):
+            if idx in db_matches:
+                dt, did = db_matches[idx]
+                duplicates.append((item, dt, did, 1.0))
+                self.register_saved(item, record_id=did)
+            else:
+                unique_items.append(item)
+
+        return unique_items, duplicates

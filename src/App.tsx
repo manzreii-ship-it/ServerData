@@ -99,8 +99,8 @@ function WorkspaceShell() {
   const [settings, setSettings] = useState<CollectorSettings>({
     ownerId: '',
     defaultTarget: 1000,
-    defaultBatchSize: 25,
-    rateLimitMs: 1000,
+    defaultBatchSize: 250,
+    rateLimitMs: 800,
     similarityThreshold: 0.64,
     respectRobotsTxt: true,
   });
@@ -178,6 +178,7 @@ function WorkspaceShell() {
     keywords: string[];
     baseKeywordInput: string;
     categories: DataCategory[];
+    maxWorkers?: number;
   }) => {
     if (!user || isRunning) return;
     setIsRunning(true);
@@ -217,6 +218,7 @@ function WorkspaceShell() {
         sources,
         settings,
         baseKeywordInput: params.baseKeywordInput,
+        maxWorkers: params.maxWorkers ?? 4,
         getControlSignal: () => controlSignalRef.current,
         onActivityUpdate: (snapshot) => {
           setActivitySnapshot(snapshot);

@@ -34,6 +34,7 @@ CREATE INDEX IF NOT EXISTS idx_collected_source ON collected_data (source_name);
 CREATE INDEX IF NOT EXISTS idx_collected_language ON collected_data (language);
 CREATE INDEX IF NOT EXISTS idx_collected_collected_at ON collected_data (collected_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_collected_published_at ON collected_data (published_at);
+CREATE INDEX IF NOT EXISTS idx_collected_normalized_title ON collected_data (normalized_title);
 CREATE INDEX IF NOT EXISTS idx_collected_keywords_gin ON collected_data USING GIN (keywords);
 
 CREATE TABLE IF NOT EXISTS sources (

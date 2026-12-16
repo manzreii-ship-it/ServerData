@@ -4,6 +4,7 @@ import type { ActivitySnapshot, BatchEventLog } from '../../core/manualCollector
 import type { CollectionCheckpoint, CollectionJob, DataCategory } from '../../core/types.ts';
 
 const TARGET_PRESETS = [1000, 5000, 10000, 25000, 50000, 75000, 100000, 250000, 500000, 1000000];
+const ADAPTIVE_BATCH_PRESETS = [100, 250, 500, 1000];
 
 interface CollectorViewProps {
   activeJob: CollectionJob | null;
@@ -19,6 +20,7 @@ interface CollectorViewProps {
     keywords: string[];
     baseKeywordInput: string;
     categories: DataCategory[];
+    maxWorkers: number;
   }) => void;
   onPauseCollection: () => void;
   onResumeCollection: () => void;
@@ -27,6 +29,13 @@ interface CollectorViewProps {
 
 function fmt(n: number): string {
   return new Intl.NumberFormat('id-ID').format(n);
+}
+
+function nearestAdaptiveBatch(val: number): number {
+  if (ADAPTIVE_BATCH_PRESETS.includes(val)) return val;
+  return ADAPTIVE_BATCH_PRESETS.reduce((prev, curr) =>
+    Math.abs(curr - val) < Math.abs(prev - val) ? curr : prev,
+  );
 }
 
 export function CollectorView({
@@ -44,7 +53,8 @@ export function CollectorView({
 }: CollectorViewProps) {
   const [selectedPreset, setSelectedPreset] = useState<string>('1000');
   const [customTarget, setCustomTarget] = useState<string>('2500');
-  const [batchSize, setBatchSize] = useState<number>(defaultBatchSize || 25);
+  const [batchSize, setBatchSize] = useState<number>(() => nearestAdaptiveBatch(defaultBatchSize || 250));
+  const [maxWorkers, setMaxWorkers] = useState<number>(4);
   const [keywordInput, setKeywordInput] = useState<string>('CONFLICT');
   const [categories, setCategories] = useState<DataCategory[]>(['ARTICLE', 'JOURNAL', 'NEWS']);
   const [formError, setFormError] = useState<string>('');
@@ -75,10 +85,6 @@ export function CollectorView({
       setFormError('Pilih minimal satu kategori (Artikel, Jurnal, atau Berita).');
       return;
     }
-    if (batchSize < 5 || batchSize > 2000) {
-      setFormError('Ukuran batch harus antara 5 hingga 2.000.');
-      return;
-    }
     const keywordsToUse = expandedKeywords.length > 0 ? expandedKeywords : ['world'];
     onStartCollection({
       targetCount: effectiveTarget,
@@ -86,6 +92,7 @@ export function CollectorView({
       keywords: keywordsToUse,
       baseKeywordInput: keywordInput,
       categories,
+      maxWorkers,
     });
   };
 
@@ -94,13 +101,14 @@ export function CollectorView({
     displayJob && displayJob.targetCount > 0
       ? Math.min(100, Number(((displayJob.savedCount / displayJob.targetCount) * 100).toFixed(1)))
       : 0;
+  const perf = activitySnapshot?.perfMetrics;
 
   return (
     <div className="space-y-8">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Pengambilan Data Manual</h1>
         <p className="mt-1 text-sm text-slate-600">
-          Seluruh proses dikendalikan secara manual per batch dengan checkpoint permanen dan rotasi sumber otomatis.
+          Fast Collection Engine: parallel fetching 3–5 sumber adaptif, bulk deduplikasi, dan checkpoint permanen.
         </p>
       </div>
 
@@ -144,23 +152,59 @@ export function CollectorView({
             )}
           </div>
 
-          <div>
-            <label htmlFor="batch-size" className="block text-sm font-medium text-slate-800 mb-2">
-              Ukuran Batch per Siklus Sumber
-            </label>
-            <input
-              id="batch-size"
-              type="number"
-              min={5}
-              max={2000}
-              disabled={isRunning}
-              value={batchSize}
-              onChange={(e) => setBatchSize(Number(e.target.value) || 25)}
-              className="w-full px-3 py-2 text-sm font-mono-num bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-sky-700 disabled:bg-slate-100"
-            />
-            <p className="mt-1.5 text-xs text-slate-500">
-              Setiap batch langsung divalidasi, dideduplikasi, disimpan permanen, dan memperbarui checkpoint.
-            </p>
+          <div className="space-y-4">
+            <div>
+              <label htmlFor="adaptive-batch-select" className="block text-sm font-medium text-slate-800 mb-2">
+                Adaptive Batch per Gelombang Sumber
+              </label>
+              <div id="adaptive-batch-select" className="grid grid-cols-4 gap-2">
+                {ADAPTIVE_BATCH_PRESETS.map((preset) => {
+                  const selected = batchSize === preset;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => setBatchSize(preset)}
+                      className={`px-3 py-2 text-sm font-mono-num font-medium rounded-md border transition-colors ${
+                        selected
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      } disabled:opacity-60`}
+                    >
+                      {fmt(preset)}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-1.5 text-xs text-slate-500">
+                Kuota gelombang dibagi adaptif ke beberapa sumber paralel sesuai kapasitas (RSS maks 50, API maks 100 per sumber).
+              </p>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-xs font-medium text-slate-700 mb-1">
+                <span>Sumber Paralel Maksimal</span>
+                <span className="font-mono-num text-slate-900">{maxWorkers} sumber bersamaan</span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {[3, 4, 5].map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    disabled={isRunning}
+                    onClick={() => setMaxWorkers(w)}
+                    className={`px-3 py-1.5 text-xs font-mono-num font-medium rounded-md border transition-colors ${
+                      maxWorkers === w
+                        ? 'bg-sky-700 text-white border-sky-700'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    } disabled:opacity-60`}
+                  >
+                    {w} Worker
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
 
@@ -260,7 +304,7 @@ export function CollectorView({
                 STATUS: {isRunning ? activitySnapshot?.statusLabel || 'SEDANG MENGAMBIL DATA' : displayJob?.status || 'SELESAI'}
               </div>
               <h2 className="mt-1 text-base font-semibold text-slate-900">
-                Indikator Aktivitas Pengambilan & Checkpoint Permanen
+                Indikator Aktivitas & Live Performance Monitor
               </h2>
               <p className="text-xs text-slate-600 mt-0.5">
                 {displayJob?.lastMessage || 'Menyiapkan pengambilan data manual...'}
@@ -279,7 +323,7 @@ export function CollectorView({
               </div>
             </div>
             <div className="p-3 bg-slate-50 border border-slate-200 rounded-md">
-              <div className="text-xs text-slate-500">Sumber</div>
+              <div className="text-xs text-slate-500">Sumber Aktif / Gelombang</div>
               <div className="mt-1 text-sm font-semibold text-slate-900 truncate">
                 {activitySnapshot?.sourceName || displayJob?.activeSourceName || '-'}
               </div>
@@ -315,36 +359,76 @@ export function CollectorView({
 
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 pt-3 border-t border-slate-200">
             <div>
-              <div className="text-xs text-slate-500">Jumlah ditemukan</div>
+              <div className="text-xs text-slate-500">Ditemukan (Batch)</div>
               <div className="mt-1 text-base font-semibold font-mono-num text-slate-900">
                 {fmt(activitySnapshot?.found ?? displayJob?.foundCount ?? 0)}
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">Data baru</div>
+              <div className="text-xs text-slate-500">Data Baru (Batch)</div>
               <div className="mt-1 text-base font-semibold font-mono-num text-emerald-700">
                 {fmt(activitySnapshot?.saved ?? displayJob?.savedCount ?? 0)}
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">Duplikat</div>
+              <div className="text-xs text-slate-500">Duplikat (Batch)</div>
               <div className="mt-1 text-base font-semibold font-mono-num text-amber-700">
                 {fmt(activitySnapshot?.duplicate ?? displayJob?.duplicateCount ?? 0)}
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">Data tidak valid</div>
+              <div className="text-xs text-slate-500">Tidak Valid</div>
               <div className="mt-1 text-base font-semibold font-mono-num text-slate-700">
                 {fmt(activitySnapshot?.invalid ?? displayJob?.invalidCount ?? 0)}
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">Error</div>
+              <div className="text-xs text-slate-500">Total Error</div>
               <div className="mt-1 text-base font-semibold font-mono-num text-red-700">
                 {fmt(displayJob?.errorCount ?? activitySnapshot?.error ?? 0)}
               </div>
             </div>
           </div>
+
+          {perf && (
+            <div className="pt-4 border-t border-slate-200 space-y-3">
+              <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Fast Collection Engine — Telemetri Real-Time
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-md">
+                  <div className="text-xs text-slate-500">Sumber Aktif / Paralel</div>
+                  <div className="mt-1 text-sm font-semibold font-mono-num text-slate-900">
+                    {perf.activeSources} / {perf.runningSources}
+                  </div>
+                </div>
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-md">
+                  <div className="text-xs text-slate-500">Kecepatan Request</div>
+                  <div className="mt-1 text-sm font-semibold font-mono-num text-slate-900">
+                    {perf.requestsPerMin} req/mnt ({perf.requestCount})
+                  </div>
+                </div>
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-md">
+                  <div className="text-xs text-slate-500">Kecepatan Data Baru</div>
+                  <div className="mt-1 text-sm font-semibold font-mono-num text-emerald-700">
+                    {perf.recordsPerMin} data/mnt
+                  </div>
+                </div>
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-md">
+                  <div className="text-xs text-slate-500">Latensi Sumber / Simpan DB</div>
+                  <div className="mt-1 text-sm font-semibold font-mono-num text-slate-900">
+                    {perf.avgSourceMs} ms / {perf.dbSaveMs} ms
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-6 text-xs text-slate-600 font-mono-num">
+                <span>Total Ditemukan: {fmt(perf.totalFound)}</span>
+                <span>Total Duplikat: {fmt(perf.totalDuplicate)}</span>
+                <span>Total Tidak Valid: {fmt(perf.totalInvalid)}</span>
+                <span>Durasi Sesi: {perf.elapsedSeconds} dtk</span>
+              </div>
+            </div>
+          )}
 
           {displayJob && (
             <div className="grid grid-cols-3 gap-4 pt-3 border-t border-slate-200 text-xs">

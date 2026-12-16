@@ -46,10 +46,11 @@ def fetch_articles(
     if kw_idx >= len(kw_list):
         kw_idx = 0
     query = kw_list[kw_idx]
+    req_limit = max(1, min(int(limit or 50), 100))
     results: list[dict[str, Any]] = []
 
     if "dev.to" in url:
-        params = {"per_page": min(limit, 50), "page": page}
+        params = {"per_page": req_limit, "page": page}
         tag = "".join(ch for ch in query.lower().split()[0] if ch.isalnum())
         if tag:
             params["tag"] = tag
@@ -72,14 +73,14 @@ def fetch_articles(
                 "language": "en",
                 "keywords": row.get("tag_list") or [query],
             })
-        if len(data) == 0:
+        if len(data) < req_limit:
             next_kw = kw_idx + 1
             exhausted = next_kw >= len(kw_list)
             return results, json.dumps({"kw_idx": 0 if exhausted else next_kw, "page": 1}), exhausted
         return results, json.dumps({"kw_idx": kw_idx, "page": page + 1}), False
 
     if "hn.algolia.com" in url:
-        params = {"query": query, "tags": "story", "hitsPerPage": min(limit, 50), "page": page - 1}
+        params = {"query": query, "tags": "story", "hitsPerPage": req_limit, "page": page - 1}
         resp = requests.get(url, params=params, headers=headers, timeout=timeout)
         resp.raise_for_status()
         hits = resp.json().get("hits", [])
@@ -103,7 +104,7 @@ def fetch_articles(
                 "language": "en",
                 "keywords": [query],
             })
-        if len(hits) == 0:
+        if len(hits) < req_limit:
             next_kw = kw_idx + 1
             exhausted = next_kw >= len(kw_list)
             return results, json.dumps({"kw_idx": 0 if exhausted else next_kw, "page": 1}), exhausted
@@ -115,8 +116,8 @@ def fetch_articles(
             "list": "search",
             "srsearch": query,
             "format": "json",
-            "srlimit": min(limit, 50),
-            "sroffset": (page - 1) * 50,
+            "srlimit": req_limit,
+            "sroffset": (page - 1) * req_limit,
         }
         resp = requests.get(url, params=params, headers=headers, timeout=timeout)
         resp.raise_for_status()
@@ -140,7 +141,7 @@ def fetch_articles(
                 "language": "en",
                 "keywords": [query],
             })
-        if len(items) == 0:
+        if len(items) < req_limit:
             next_kw = kw_idx + 1
             exhausted = next_kw >= len(kw_list)
             return results, json.dumps({"kw_idx": 0 if exhausted else next_kw, "page": 1}), exhausted
