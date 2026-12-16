@@ -45,6 +45,7 @@ export interface SourceEntry {
   foundCount: number;
   savedCount: number;
   duplicateCount: number;
+  filteredCount?: number;
   errorCount: number;
   lastCursor: string;
   lastError: string;
@@ -67,6 +68,7 @@ export interface CollectionJob {
   journalCount: number;
   newsCount: number;
   duplicateCount: number;
+  filteredCount?: number;
   invalidCount: number;
   errorCount: number;
   activeSourceName: string;

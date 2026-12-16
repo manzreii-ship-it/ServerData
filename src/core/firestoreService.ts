@@ -54,7 +54,7 @@ export const DEFAULT_SOURCES: Array<{
   { id: 'src_hn', name: 'Hacker News Algolia API', category: 'ARTICLE', sourceType: 'API', url: 'https://hn.algolia.com/api/v1/search' },
   { id: 'src_conversation', name: 'The Conversation Global RSS', category: 'ARTICLE', sourceType: 'RSS', url: 'https://theconversation.com/global/articles.atom' },
 
-  // NEWS — Verified Indonesia Nasional, Regional, Ekonomi, Teknologi, Pendidikan, Olahraga, Politik, Internasional
+  // NEWS — Verified Indonesia Nasional, Regional, Politik, Ekonomi, Bisnis, Teknologi, Pendidikan, Kesehatan, Olahraga, Hukum, Lingkungan, Internasional
   { id: 'src_antara', name: 'Antara News Terkini', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/terkini.xml' },
   { id: 'src_antara_top', name: 'Antara News Top News', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/top-news.xml' },
   { id: 'src_antara_politik', name: 'Antara Politik', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/politik.xml' },
@@ -64,43 +64,68 @@ export const DEFAULT_SOURCES: Array<{
   { id: 'src_antara_olahraga', name: 'Antara Olahraga', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/olahraga.xml' },
   { id: 'src_antara_tekno', name: 'Antara Teknologi', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/tekno.xml' },
   { id: 'src_antara_humaniora', name: 'Antara Humaniora Pendidikan', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/humaniora.xml' },
+  { id: 'src_antara_lifestyle', name: 'Antara Gaya Hidup Kesehatan', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/lifestyle.xml' },
+  { id: 'src_antara_bumi', name: 'Antara Warta Bumi Lingkungan', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/warta-bumi.xml' },
   { id: 'src_antara_dunia', name: 'Antara News Dunia', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/dunia.xml' },
   { id: 'src_antara_jatim', name: 'Antara Regional Jatim', category: 'NEWS', sourceType: 'RSS', url: 'https://jatim.antaranews.com/rss/terkini.xml' },
   { id: 'src_antara_jabar', name: 'Antara Regional Jabar', category: 'NEWS', sourceType: 'RSS', url: 'https://jabar.antaranews.com/rss/terkini.xml' },
   { id: 'src_antara_jateng', name: 'Antara Regional Jateng', category: 'NEWS', sourceType: 'RSS', url: 'https://jateng.antaranews.com/rss/terkini.xml' },
   { id: 'src_antara_sumut', name: 'Antara Regional Sumut', category: 'NEWS', sourceType: 'RSS', url: 'https://sumut.antaranews.com/rss/terkini.xml' },
   { id: 'src_antara_sulsel', name: 'Antara Regional Sulsel', category: 'NEWS', sourceType: 'RSS', url: 'https://makassar.antaranews.com/rss/terkini.xml' },
+  { id: 'src_antara_bali', name: 'Antara Regional Bali', category: 'NEWS', sourceType: 'RSS', url: 'https://bali.antaranews.com/rss/terkini.xml' },
+  { id: 'src_antara_aceh', name: 'Antara Regional Aceh', category: 'NEWS', sourceType: 'RSS', url: 'https://aceh.antaranews.com/rss/terkini.xml' },
+  { id: 'src_antara_riau', name: 'Antara Regional Riau', category: 'NEWS', sourceType: 'RSS', url: 'https://riau.antaranews.com/rss/terkini.xml' },
+  { id: 'src_antara_kalbar', name: 'Antara Regional Kalbar', category: 'NEWS', sourceType: 'RSS', url: 'https://kalbar.antaranews.com/rss/terkini.xml' },
+  { id: 'src_antara_kaltim', name: 'Antara Regional Kaltim', category: 'NEWS', sourceType: 'RSS', url: 'https://kaltim.antaranews.com/rss/terkini.xml' },
+  { id: 'src_antara_papua', name: 'Antara Regional Papua', category: 'NEWS', sourceType: 'RSS', url: 'https://papua.antaranews.com/rss/terkini.xml' },
+  { id: 'src_antara_yogya', name: 'Antara Regional Yogya', category: 'NEWS', sourceType: 'RSS', url: 'https://jogja.antaranews.com/rss/terkini.xml' },
   { id: 'src_cnn_nasional', name: 'CNN Indonesia Nasional', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnnindonesia.com/nasional/rss' },
   { id: 'src_cnn_ekonomi', name: 'CNN Indonesia Ekonomi', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnnindonesia.com/ekonomi/rss' },
   { id: 'src_cnn_tekno', name: 'CNN Indonesia Teknologi', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnnindonesia.com/teknologi/rss' },
   { id: 'src_cnn_olahraga', name: 'CNN Indonesia Olahraga', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnnindonesia.com/olahraga/rss' },
   { id: 'src_cnn_inter', name: 'CNN Indonesia Internasional', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnnindonesia.com/internasional/rss' },
+  { id: 'src_cnn_kesehatan', name: 'CNN Gaya Hidup Kesehatan', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnnindonesia.com/gaya-hidup/rss' },
   { id: 'src_cnbc_news', name: 'CNBC Indonesia News', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnbcindonesia.com/news/rss' },
   { id: 'src_cnbc_market', name: 'CNBC Indonesia Market', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnbcindonesia.com/market/rss' },
   { id: 'src_cnbc_tech', name: 'CNBC Indonesia Tech', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnbcindonesia.com/tech/rss' },
+  { id: 'src_cnbc_syariah', name: 'CNBC Indonesia Syariah', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnbcindonesia.com/syariah/rss' },
+  { id: 'src_cnbc_entrepreneur', name: 'CNBC Indonesia Entrepreneur', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnbcindonesia.com/entrepreneur/rss' },
   { id: 'src_detik_news', name: 'Detik News Nasional', category: 'NEWS', sourceType: 'RSS', url: 'https://news.detik.com/berita/rss' },
   { id: 'src_detik_finance', name: 'Detik Finance Ekonomi', category: 'NEWS', sourceType: 'RSS', url: 'https://finance.detik.com/rss' },
   { id: 'src_detik_inet', name: 'Detik Inet Teknologi', category: 'NEWS', sourceType: 'RSS', url: 'https://inet.detik.com/rss' },
   { id: 'src_detik_sport', name: 'Detik Sport Olahraga', category: 'NEWS', sourceType: 'RSS', url: 'https://sport.detik.com/rss' },
   { id: 'src_detik_edu', name: 'Detik Edu Pendidikan', category: 'NEWS', sourceType: 'RSS', url: 'https://www.detik.com/edu/rss' },
+  { id: 'src_detik_health', name: 'Detik Health Kesehatan', category: 'NEWS', sourceType: 'RSS', url: 'https://health.detik.com/rss' },
+  { id: 'src_detik_jabar', name: 'Detik Jabar Regional', category: 'NEWS', sourceType: 'RSS', url: 'https://www.detik.com/jabar/rss' },
+  { id: 'src_detik_jateng', name: 'Detik Jateng Regional', category: 'NEWS', sourceType: 'RSS', url: 'https://www.detik.com/jateng/rss' },
+  { id: 'src_detik_jatim', name: 'Detik Jatim Regional', category: 'NEWS', sourceType: 'RSS', url: 'https://www.detik.com/jatim/rss' },
+  { id: 'src_detik_bali', name: 'Detik Bali Regional', category: 'NEWS', sourceType: 'RSS', url: 'https://www.detik.com/bali/rss' },
+  { id: 'src_detik_sumut', name: 'Detik Sumut Regional', category: 'NEWS', sourceType: 'RSS', url: 'https://www.detik.com/sumut/rss' },
+  { id: 'src_detik_sulsel', name: 'Detik Sulsel Regional', category: 'NEWS', sourceType: 'RSS', url: 'https://www.detik.com/sulsel/rss' },
   { id: 'src_tempo', name: 'Tempo Nasional RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://rss.tempo.co/nasional' },
   { id: 'src_tempo_bisnis', name: 'Tempo Bisnis Ekonomi RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://rss.tempo.co/bisnis' },
   { id: 'src_republika', name: 'Republika Online RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.republika.co.id/rss' },
   { id: 'src_republika_nasional', name: 'Republika Nasional RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.republika.co.id/rss/nasional' },
   { id: 'src_republika_ekonomi', name: 'Republika Ekonomi RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.republika.co.id/rss/ekonomi' },
   { id: 'src_republika_inter', name: 'Republika Internasional RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.republika.co.id/rss/internasional' },
+  { id: 'src_republika_dunia', name: 'Republika Dunia RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.republika.co.id/rss/dunia' },
   { id: 'src_republika_pend', name: 'Republika Pendidikan RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.republika.co.id/rss/pendidikan' },
+  { id: 'src_republika_bola', name: 'Republika Sepakbola RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.republika.co.id/rss/sepakbola' },
   { id: 'src_sindo_nasional', name: 'Sindonews Nasional RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://nasional.sindonews.com/rss' },
   { id: 'src_sindo_ekbis', name: 'Sindonews Ekbis RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://ekbis.sindonews.com/rss' },
   { id: 'src_sindo_daerah', name: 'Sindonews Daerah Regional RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://daerah.sindonews.com/rss' },
   { id: 'src_sindo_tekno', name: 'Sindonews Tekno RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://tekno.sindonews.com/rss' },
   { id: 'src_sindo_edukasi', name: 'Sindonews Edukasi RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://edukasi.sindonews.com/rss' },
   { id: 'src_sindo_sports', name: 'Sindonews Sports RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://sports.sindonews.com/rss' },
+  { id: 'src_sindo_lifestyle', name: 'Sindonews Lifestyle Kesehatan', category: 'NEWS', sourceType: 'RSS', url: 'https://lifestyle.sindonews.com/rss' },
+  { id: 'src_sindo_inter', name: 'Sindonews International RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://international.sindonews.com/rss' },
   { id: 'src_okezone_news', name: 'Okezone News RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://sindikasi.okezone.com/index.php/rss/1/RSS2.0' },
   { id: 'src_okezone_econ', name: 'Okezone Economy RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://sindikasi.okezone.com/index.php/rss/11/RSS2.0' },
   { id: 'src_okezone_tech', name: 'Okezone Techno RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://sindikasi.okezone.com/index.php/rss/16/RSS2.0' },
   { id: 'src_okezone_sports', name: 'Okezone Sports RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://sindikasi.okezone.com/index.php/rss/14/RSS2.0' },
+  { id: 'src_okezone_bola', name: 'Okezone Bola RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://sindikasi.okezone.com/index.php/rss/15/RSS2.0' },
   { id: 'src_viva', name: 'VIVA.co.id Berita RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.viva.co.id/get/all' },
+  { id: 'src_viva_bola', name: 'VIVA.co.id Bola RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.viva.co.id/get/bola' },
   { id: 'src_jpnn', name: 'JPNN.com Nasional RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.jpnn.com/index.php?mib=rss' },
   { id: 'src_liputan6', name: 'Liputan6 News RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://feed.liputan6.com/rss/news' },
   { id: 'src_rri', name: 'RRI Berita Nasional RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.rri.co.id/rss' },
@@ -111,6 +136,7 @@ export const DEFAULT_SOURCES: Array<{
   { id: 'src_gnews_id_top', name: 'Google News Indonesia Utama', category: 'NEWS', sourceType: 'RSS', url: 'https://news.google.com/rss?hl=id&gl=ID&ceid=ID:id' },
   { id: 'src_gnews_id_search', name: 'Google News Indonesia Pencarian', category: 'NEWS', sourceType: 'API', url: 'https://news.google.com/rss/search' },
   { id: 'src_mongabay_wp', name: 'Mongabay Indonesia WP API', category: 'NEWS', sourceType: 'API', url: 'https://www.mongabay.co.id/wp-json/wp/v2/posts' },
+  { id: 'src_cifor_wp', name: 'CIFOR Forests News ID WP API', category: 'NEWS', sourceType: 'API', url: 'https://forestsnews.cifor.org/wp-json/wp/v2/posts' },
   { id: 'src_bbc', name: 'BBC World News RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://feeds.bbci.co.uk/news/world/rss.xml' },
   { id: 'src_aljazeera', name: 'Al Jazeera English RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.aljazeera.com/xml/rss/all.xml' },
   { id: 'src_guardian', name: 'The Guardian World RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.theguardian.com/world/rss' },
@@ -119,36 +145,48 @@ export const DEFAULT_SOURCES: Array<{
 
 export async function ensureUserWorkspace(uid: string, displayName: string): Promise<void> {
   const userPath = `users/${uid}`;
+  const safeDisplayName = (displayName || 'Collector').trim().slice(0, 120) || 'Collector';
+
   try {
     const userRef = doc(db, 'users', uid);
     const snap = await getDoc(userRef);
     if (!snap.exists()) {
       await setDoc(userRef, {
         uid,
-        displayName: (displayName || 'Collector').slice(0, 120),
+        displayName: safeDisplayName,
         role: 'collector',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, userPath);
+  }
 
+  const sourcesPath = `users/${uid}/sources`;
+  try {
     const sourcesCol = collection(db, 'users', uid, 'sources');
     const existingSources = await getDocs(query(sourcesCol, where('ownerId', '==', uid), limit(200)));
     const existingIds = new Set(existingSources.docs.map((d) => d.id));
     const missingSources = DEFAULT_SOURCES.filter((s) => !existingIds.has(s.id));
-    if (missingSources.length > 0) {
+
+    // Firestore limits get()/exists() calls to 20 per writeBatch (each create evaluates hasParentUser)
+    const SOURCE_BATCH_LIMIT = 15;
+    for (let i = 0; i < missingSources.length; i += SOURCE_BATCH_LIMIT) {
+      const chunk = missingSources.slice(i, i + SOURCE_BATCH_LIMIT);
       const batch = writeBatch(db);
-      for (const s of missingSources) {
+      for (const s of chunk) {
         batch.set(doc(db, 'users', uid, 'sources', s.id), {
           ownerId: uid,
-          name: s.name,
+          name: s.name.slice(0, 200),
           category: s.category,
           sourceType: s.sourceType,
-          url: s.url,
+          url: s.url.slice(0, 2000),
           isActive: true,
           foundCount: 0,
           savedCount: 0,
           duplicateCount: 0,
+          filteredCount: 0,
           errorCount: 0,
           lastCursor: '',
           lastError: '',
@@ -159,7 +197,12 @@ export async function ensureUserWorkspace(uid: string, displayName: string): Pro
       }
       await batch.commit();
     }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, sourcesPath);
+  }
 
+  const settingsPath = `users/${uid}/settings/collector`;
+  try {
     const settingsRef = doc(db, 'users', uid, 'settings', 'collector');
     const settingsSnap = await getDoc(settingsRef);
     if (!settingsSnap.exists()) {
@@ -175,7 +218,7 @@ export async function ensureUserWorkspace(uid: string, displayName: string): Pro
       });
     }
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, userPath);
+    handleFirestoreError(err, OperationType.WRITE, settingsPath);
   }
 }
 
@@ -185,14 +228,19 @@ export interface NewsSourceBreakdown {
   foundCount: number;
   savedCount: number;
   duplicateCount: number;
+  filteredCount: number;
   errorCount: number;
 }
 
 export interface NewsDashboardMetrics {
   newsFound: number;
   newsSaved: number;
+  sessionNewsSaved: number;
   newsDuplicates: number;
+  newsFilteredOut: number;
   newsFailed: number;
+  newsFeedsSucceeded: number;
+  newsFeedsFailed: number;
   newsActiveSources: number;
   newsErrorSources: number;
   newsPagesProcessed: number;
@@ -214,7 +262,7 @@ export async function fetchDashboardMetrics(uid: string): Promise<DashboardMetri
   const basePath = `users/${uid}/collected_data`;
   try {
     const col = collection(db, 'users', uid, 'collected_data');
-    const [allAgg, artAgg, jourAgg, newsAgg, dupAgg, sourcesSnap, batchesSnap] = await Promise.all([
+    const [allAgg, artAgg, jourAgg, newsAgg, dupAgg, sourcesSnap, batchesSnap, jobsSnap] = await Promise.all([
       getCountFromServer(query(col, where('ownerId', '==', uid))),
       getCountFromServer(query(col, where('ownerId', '==', uid), where('category', '==', 'ARTICLE'))),
       getCountFromServer(query(col, where('ownerId', '==', uid), where('category', '==', 'JOURNAL'))),
@@ -222,12 +270,21 @@ export async function fetchDashboardMetrics(uid: string): Promise<DashboardMetri
       getCountFromServer(query(collection(db, 'users', uid, 'duplicate_logs'), where('ownerId', '==', uid))),
       getDocs(query(collection(db, 'users', uid, 'sources'), where('ownerId', '==', uid), limit(200))),
       getDocs(query(collection(db, 'users', uid, 'collection_batches'), where('ownerId', '==', uid), limit(500))),
+      getDocs(
+        query(
+          collection(db, 'users', uid, 'collection_jobs'),
+          where('ownerId', '==', uid),
+          orderBy('createdAt', 'desc'),
+          limit(10),
+        ),
+      ),
     ]);
 
     let activeSources = 0;
     let errorSources = 0;
     let newsFound = 0;
     let newsDuplicates = 0;
+    let newsFilteredOutFromSources = 0;
     let newsActiveSources = 0;
     let newsErrorSources = 0;
     const newsSourceIds = new Set<string>();
@@ -243,9 +300,11 @@ export async function fetchDashboardMetrics(uid: string): Promise<DashboardMetri
         const foundCount = Number(data.foundCount || 0);
         const savedCount = Number(data.savedCount || 0);
         const duplicateCount = Number(data.duplicateCount || 0);
+        const filteredCount = Number(data.filteredCount || 0);
         const errCount = Number(data.errorCount || 0);
         newsFound += foundCount;
         newsDuplicates += duplicateCount;
+        newsFilteredOutFromSources += filteredCount;
         if (data.isActive) newsActiveSources++;
         if (errCount > 0) newsErrorSources++;
         newsPerSource.push({
@@ -254,6 +313,7 @@ export async function fetchDashboardMetrics(uid: string): Promise<DashboardMetri
           foundCount,
           savedCount,
           duplicateCount,
+          filteredCount,
           errorCount: errCount,
         });
       }
@@ -262,14 +322,33 @@ export async function fetchDashboardMetrics(uid: string): Promise<DashboardMetri
     newsPerSource.sort((a, b) => b.savedCount - a.savedCount || b.foundCount - a.foundCount);
 
     let newsPagesProcessed = 0;
+    let newsFeedsSucceeded = 0;
+    let newsFeedsFailed = 0;
     let newsFailed = 0;
+    let newsFilteredOutFromBatches = 0;
     batchesSnap.forEach((b) => {
       const data = b.data();
       if (newsSourceIds.has(String(data.sourceId || ''))) {
         newsPagesProcessed++;
+        if (data.status === 'FAILED') {
+          newsFeedsFailed++;
+        } else {
+          newsFeedsSucceeded++;
+        }
         newsFailed += Number(data.invalidCount || 0) + Number(data.errorCount || 0);
+        newsFilteredOutFromBatches += Number(data.filteredCount || 0);
       }
     });
+
+    let sessionNewsSaved = 0;
+    for (const jDoc of jobsSnap.docs) {
+      const j = jDoc.data();
+      const cats = Array.isArray(j.categories) ? j.categories : [];
+      if (cats.includes('NEWS') || Number(j.newsCount || 0) > 0) {
+        sessionNewsSaved = Number(j.newsCount || 0);
+        break;
+      }
+    }
 
     return {
       totalSaved: allAgg.data().count,
@@ -282,8 +361,12 @@ export async function fetchDashboardMetrics(uid: string): Promise<DashboardMetri
       newsMetrics: {
         newsFound,
         newsSaved: newsAgg.data().count,
+        sessionNewsSaved,
         newsDuplicates,
+        newsFilteredOut: Math.max(newsFilteredOutFromSources, newsFilteredOutFromBatches),
         newsFailed,
+        newsFeedsSucceeded,
+        newsFeedsFailed,
         newsActiveSources,
         newsErrorSources,
         newsPagesProcessed,
@@ -323,6 +406,7 @@ export async function saveNewSource(
       foundCount: 0,
       savedCount: 0,
       duplicateCount: 0,
+      filteredCount: 0,
       errorCount: 0,
       lastCursor: '',
       lastError: '',
@@ -354,6 +438,7 @@ export async function updateSourceStats(
     found: number;
     saved: number;
     duplicate: number;
+    filtered?: number;
     error: number;
     lastCursor?: string;
     lastError?: string;
@@ -365,6 +450,7 @@ export async function updateSourceStats(
       foundCount: source.foundCount + deltas.found,
       savedCount: source.savedCount + deltas.saved,
       duplicateCount: source.duplicateCount + deltas.duplicate,
+      filteredCount: (source.filteredCount || 0) + (deltas.filtered || 0),
       errorCount: source.errorCount + deltas.error,
       lastCursor: (deltas.lastCursor ?? source.lastCursor).slice(0, 500),
       lastError: (deltas.lastError ?? source.lastError).slice(0, 1000),
@@ -740,15 +826,15 @@ export async function bulkCheckAndPersistWave(
     toPersist.push(cand);
   }
 
-  // 5. Bulk atomic writeBatch commits (max 420 writes per batch)
-  const MAX_OPS_PER_BATCH = 420;
+  // 5. Bulk atomic writeBatch commits (max 15 ops per batch to respect Firestore 20 exists()/get() rule-eval limit)
+  const MAX_OPS_PER_BATCH = 15;
   let currentBatch = writeBatch(db);
   let opCount = 0;
-  const commitQueue: Array<Promise<void>> = [];
+  const pendingBatches: Array<ReturnType<typeof writeBatch>> = [];
 
   const flushBatch = () => {
     if (opCount > 0) {
-      commitQueue.push(currentBatch.commit());
+      pendingBatches.push(currentBatch);
       currentBatch = writeBatch(db);
       opCount = 0;
     }
@@ -778,7 +864,7 @@ export async function bulkCheckAndPersistWave(
     opCount += neededOps;
   }
 
-  // Also append duplicate logs into writeBatch (single transaction chunks)
+  // Also append duplicate logs into writeBatch chunks
   const dupCol = collection(db, 'users', uid, 'duplicate_logs');
   for (const entry of dupLogQueue) {
     if (opCount + 1 > MAX_OPS_PER_BATCH) {
@@ -795,8 +881,9 @@ export async function bulkCheckAndPersistWave(
   }
   flushBatch();
 
-  if (commitQueue.length > 0) {
-    await Promise.all(commitQueue);
+  const COMMIT_CONCURRENCY = 8;
+  for (let i = 0; i < pendingBatches.length; i += COMMIT_CONCURRENCY) {
+    await Promise.all(pendingBatches.slice(i, i + COMMIT_CONCURRENCY).map((b) => b.commit()));
   }
 
   // 6. Update session cache and per-source saved counters only after commit succeeds
@@ -874,6 +961,7 @@ export async function createCollectionJob(
       journalCount: 0,
       newsCount: 0,
       duplicateCount: 0,
+      filteredCount: 0,
       invalidCount: 0,
       errorCount: 0,
       activeSourceName: '',
@@ -924,6 +1012,7 @@ export async function saveBatchAndUpdateCheckpoint(
     journalSaved: number;
     newsSaved: number;
     duplicateCount: number;
+    filteredCount?: number;
     invalidCount: number;
     errorCount: number;
     status: 'COMPLETED' | 'FAILED' | 'PARTIAL';
@@ -934,6 +1023,9 @@ export async function saveBatchAndUpdateCheckpoint(
   const batchId = `${job.id}_b${batchStats.batchNumber}`;
   const path = `users/${uid}/collection_checkpoints/${checkpoint.id}`;
   try {
+    const safeSourceName = batchStats.sourceName.slice(0, 200);
+    const safeLastMessage = batchStats.lastMessage.slice(0, 1000);
+    const filteredDelta = batchStats.filteredCount || 0;
     const nextJob: CollectionJob = {
       ...job,
       foundCount: job.foundCount + batchStats.foundCount,
@@ -942,10 +1034,11 @@ export async function saveBatchAndUpdateCheckpoint(
       journalCount: job.journalCount + batchStats.journalSaved,
       newsCount: job.newsCount + batchStats.newsSaved,
       duplicateCount: job.duplicateCount + batchStats.duplicateCount,
+      filteredCount: (job.filteredCount || 0) + filteredDelta,
       invalidCount: job.invalidCount + batchStats.invalidCount,
       errorCount: job.errorCount + batchStats.errorCount,
-      activeSourceName: batchStats.sourceName,
-      lastMessage: batchStats.lastMessage,
+      activeSourceName: safeSourceName,
+      lastMessage: safeLastMessage,
     };
 
     const nextCp: CollectionCheckpoint = {
@@ -966,11 +1059,12 @@ export async function saveBatchAndUpdateCheckpoint(
       ownerId: uid,
       jobId: job.id,
       batchNumber: batchStats.batchNumber,
-      sourceId: batchStats.sourceId,
-      sourceName: batchStats.sourceName,
+      sourceId: batchStats.sourceId.slice(0, 128),
+      sourceName: safeSourceName,
       foundCount: batchStats.foundCount,
       savedCount: batchStats.savedCount,
       duplicateCount: batchStats.duplicateCount,
+      filteredCount: filteredDelta,
       invalidCount: batchStats.invalidCount,
       errorCount: batchStats.errorCount,
       status: batchStats.status,
@@ -983,10 +1077,11 @@ export async function saveBatchAndUpdateCheckpoint(
       journalCount: nextJob.journalCount,
       newsCount: nextJob.newsCount,
       duplicateCount: nextJob.duplicateCount,
+      filteredCount: nextJob.filteredCount || 0,
       invalidCount: nextJob.invalidCount,
       errorCount: nextJob.errorCount,
-      activeSourceName: nextJob.activeSourceName,
-      lastMessage: nextJob.lastMessage,
+      activeSourceName: safeSourceName,
+      lastMessage: safeLastMessage,
       updatedAt: serverTimestamp(),
     });
     batch.update(doc(db, 'users', uid, 'collection_checkpoints', checkpoint.id), {
@@ -999,7 +1094,7 @@ export async function saveBatchAndUpdateCheckpoint(
       invalidTotal: nextCp.invalidTotal,
       errorTotal: nextCp.errorTotal,
       lastSourceIndex: nextCp.lastSourceIndex,
-      checkedKeywords: nextCp.checkedKeywords,
+      checkedKeywords: nextCp.checkedKeywords.slice(0, 100),
       updatedAt: serverTimestamp(),
     });
     await batch.commit();

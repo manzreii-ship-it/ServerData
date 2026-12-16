@@ -155,11 +155,20 @@ class InMemoryRepoStub:
     def log_error(self, **kwargs):
         self.errors.append(kwargs)
 
-    def update_source_stats(self, **kwargs):
-        pass
+    def update_source_stats(self, source_name="", filtered_delta=0, **kwargs):
+        for s in self.sources:
+            if s["name"] == source_name:
+                s["filtered_count"] = s.get("filtered_count", 0) + int(filtered_delta or 0)
 
     def create_job(self, job_id, target_count, batch_size, keywords, categories):
-        self.jobs[job_id] = {"id": job_id, "target_count": target_count, "batch_size": batch_size, "status": "RUNNING"}
+        self.jobs[job_id] = {
+            "id": job_id,
+            "target_count": target_count,
+            "batch_size": batch_size,
+            "categories": categories,
+            "news_count": 0,
+            "status": "RUNNING",
+        }
         self.checkpoints[job_id] = CheckpointState(job_id=job_id)
 
     def update_job_status(self, job_id, status, **kwargs):
@@ -169,7 +178,16 @@ class InMemoryRepoStub:
                 self.jobs[job_id]["last_message"] = kwargs["last_message"]
 
     def save_batch_and_checkpoint(self, job_id, batch_number, source_name, found_count, saved_count, **kwargs):
-        self.batches.append({"job_id": job_id, "batch_number": batch_number, "source_name": source_name, "saved": saved_count})
+        self.batches.append({
+            "job_id": job_id,
+            "batch_number": batch_number,
+            "source_name": source_name,
+            "saved": saved_count,
+            "filtered_count": int(kwargs.get("filtered_count", 0) or 0),
+            "status": kwargs.get("batch_status", "COMPLETED"),
+        })
+        if job_id in self.jobs:
+            self.jobs[job_id]["news_count"] = self.jobs[job_id].get("news_count", 0) + int(kwargs.get("news_saved", 0) or 0)
         cp = self.checkpoints[job_id]
         cp.last_batch_number = batch_number
         cp.saved_total += saved_count
@@ -183,11 +201,19 @@ class InMemoryRepoStub:
         news_sources = [s for s in self.sources if s.get("category") == "NEWS"]
         news_names = {s["name"] for s in news_sources}
         news_batches = [b for b in self.batches if b.get("source_name") in news_names]
+        latest_news_job = next(
+            (j for j in reversed(list(self.jobs.values())) if "NEWS" in j.get("categories", []) or j.get("news_count", 0) > 0),
+            {},
+        )
         return {
             "news_found": len(news_records) + len(news_dups),
             "news_saved": len(news_records),
+            "session_news_saved": int(latest_news_job.get("news_count", 0)),
             "news_duplicates": len(news_dups),
+            "news_filtered_out": sum(b.get("filtered_count", 0) for b in news_batches),
             "news_failed": len([e for e in self.errors if e.get("source_name") in news_names]),
+            "news_feeds_succeeded": len([b for b in news_batches if b.get("status") != "FAILED"]),
+            "news_feeds_failed": len([b for b in news_batches if b.get("status") == "FAILED"]),
             "news_active_sources": len([s for s in news_sources if s.get("is_active")]),
             "news_error_sources": len({e.get("source_name") for e in self.errors if e.get("source_name") in news_names}),
             "news_pages_processed": len(news_batches),
@@ -195,6 +221,7 @@ class InMemoryRepoStub:
                 {
                     "name": s["name"],
                     "saved_count": len([r for r in news_records if r.get("source_name") == s["name"]]),
+                    "filtered_count": int(s.get("filtered_count", 0)),
                 }
                 for s in news_sources
             ],
@@ -515,7 +542,12 @@ class IndoDataMandatoryTests(unittest.TestCase):
         self.assertEqual(parse_date_iso("5 Okt 2026"), "2026-10-05")
         self.assertEqual(parse_date_iso("2026/08/17"), "2026-08-17")
 
-        # 3. Contextual NEWS matching (broad query & Indonesian affixes, never drops valid news)
+        # 3. Contextual NEWS matching & bilingual CONFLICT synonyms (including Invasi)
+        from core.keyword_engine import expand_keywords
+        expanded_conflict = expand_keywords("CONFLICT")
+        for expected in ("War", "Perang", "Invasi", "Serangan", "Ukraina", "Gaza"):
+            self.assertIn(expected, expanded_conflict)
+
         ok_broad, _ = match_news_keywords("harga beras dan cabai naik di pasar tradisional", ["Berita", "Teknologi"])
         self.assertTrue(ok_broad)
         ok_affix, hits_affix = match_news_keywords("pertumbuhan perekonomian nasional melaju di kuartal ketiga", ["Ekonomi"])
@@ -592,7 +624,7 @@ class IndoDataMandatoryTests(unittest.TestCase):
             self.assertEqual(len(wp_items2), 0)
             self.assertTrue(wp_ex2)
 
-        # 5. Dashboard NEWS-only run metrics verification
+        # 5. Dashboard NEWS-only run metrics verification (all 10 metrics)
         repo = InMemoryRepoStub()
         sm = FakeSourceManager()
         bm = BatchManager(repo=repo, source_manager=sm)
@@ -608,8 +640,12 @@ class IndoDataMandatoryTests(unittest.TestCase):
         for key in (
             "news_found",
             "news_saved",
+            "session_news_saved",
             "news_duplicates",
+            "news_filtered_out",
             "news_failed",
+            "news_feeds_succeeded",
+            "news_feeds_failed",
             "news_active_sources",
             "news_error_sources",
             "news_pages_processed",
@@ -617,6 +653,8 @@ class IndoDataMandatoryTests(unittest.TestCase):
         ):
             self.assertIn(key, news_metrics)
         self.assertEqual(news_metrics["news_saved"], 10)
+        self.assertEqual(news_metrics["session_news_saved"], 10)
+        self.assertGreaterEqual(news_metrics["news_feeds_succeeded"], 2)
         self.assertGreaterEqual(news_metrics["news_pages_processed"], 2)
 
 

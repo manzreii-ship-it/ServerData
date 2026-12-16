@@ -2,6 +2,7 @@ import hashlib
 import html
 import json
 import re
+import threading
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urljoin
@@ -50,11 +51,20 @@ RSS_HEADERS = {
     "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
 }
 
+_FILTER_STATE = threading.local()
+
+
+def consume_last_filtered_count() -> int:
+    val = int(getattr(_FILTER_STATE, "filtered_count", 0) or 0)
+    _FILTER_STATE.filtered_count = 0
+    return val
+
+
 INDO_SOURCE_HINTS = (
     "antara", "tempo", "republika", "cnnindonesia", "cnbcindonesia", "detik",
     "sindonews", "okezone", "viva", "jpnn", "liputan6", "rri", "kumparan",
-    "katadata", "bbc indonesia", "dw indonesia", "mongabay", "gl=id", "hl=id",
-    "indonesia",
+    "katadata", "bbc indonesia", "dw indonesia", "mongabay", "cifor", "forestsnews",
+    "gl=id", "hl=id", "indonesia",
 )
 
 
@@ -69,7 +79,7 @@ def _strip_html(raw: str) -> str:
 
 
 def _short_sig(value: str) -> str:
-    return hashlib.sha1(value.encode("utf-8", errors="ignore")).hexdigest()[:10]
+    return hashlib.sha1(value.encode("utf-8", errors="ignore")).hexdigest()[:8]
 
 
 def _extract_entries_regex_fallback(xml_text: str) -> list[dict[str, Any]]:
@@ -175,11 +185,11 @@ def parse_rss_cursor(cursor: str) -> dict[str, Any]:
 
 
 def serialize_rss_cursor(offset: int, last_guid: str, last_url: str, seen_guids: list[str]) -> str:
-    compact_seen = [_short_sig(g) if len(g) > 12 else g for g in seen_guids[-30:]]
+    compact_seen = [_short_sig(g) if len(g) > 10 else g for g in seen_guids[-34:]]
     payload = {
         "offset": offset,
-        "last_guid": last_guid[:100],
-        "last_url": last_url[:140],
+        "last_guid": last_guid[:60],
+        "last_url": last_url[:80],
         "seen_guids": compact_seen,
     }
     encoded = json.dumps(payload, separators=(",", ":"))
@@ -202,6 +212,7 @@ def fetch_rss_paginated(
     Fetch RSS/Atom entries with real offset pagination and checked GUID/URL history.
     Supports contextual NEWS matching (broad & synonym/token matching) and resilient HTML/XML parsing.
     """
+    _FILTER_STATE.filtered_count = 0
     resp = requests.get(url, headers=RSS_HEADERS, timeout=timeout)
     resp.raise_for_status()
 
@@ -224,6 +235,7 @@ def fetch_rss_paginated(
     is_indo = any(s in meta_lower for s in INDO_SOURCE_HINTS)
 
     results: list[dict[str, Any]] = []
+    filtered_count = 0
     idx = offset
 
     while idx < len(entries) and len(results) < limit:
@@ -266,10 +278,12 @@ def fetch_rss_paginated(
         if category == "NEWS":
             matched, matched_kws = match_news_keywords(haystack, keywords)
             if not matched:
+                filtered_count += 1
                 continue
         else:
             matched_kws = [k for k in kw_lower if _matches_keyword(haystack, k)] if kw_lower else []
             if kw_lower and not matched_kws:
+                filtered_count += 1
                 continue
 
         token = sig_guid or sig_link
@@ -297,6 +311,7 @@ def fetch_rss_paginated(
             "keywords": matched_kws[:10] if matched_kws else (keywords or [])[:5],
         })
 
+    _FILTER_STATE.filtered_count = filtered_count
     exhausted = idx >= len(entries)
     next_cursor = serialize_rss_cursor(0 if exhausted else idx, last_guid, last_url, seen_list)
     return results, next_cursor, exhausted

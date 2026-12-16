@@ -112,7 +112,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'name', 'category', 'sourceType', 'url', 'isActive',
-          'foundCount', 'savedCount', 'duplicateCount', 'errorCount',
+          'foundCount', 'savedCount', 'duplicateCount', 'filteredCount', 'errorCount',
           'lastCursor', 'lastError', 'lastCheckedAt', 'createdAt', 'updatedAt'
         ])
         && data.ownerId == userId
@@ -124,6 +124,7 @@ service cloud.firestore {
         && data.foundCount is int && data.foundCount >= 0
         && data.savedCount is int && data.savedCount >= 0
         && data.duplicateCount is int && data.duplicateCount >= 0
+        && (!('filteredCount' in data) || (data.filteredCount is int && data.filteredCount >= 0))
         && data.errorCount is int && data.errorCount >= 0
         && isValidString(data.lastCursor, 0, 500)
         && isValidString(data.lastError, 0, 1000)
@@ -142,7 +143,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'targetCount', 'batchSize', 'keywords', 'categories', 'status',
           'foundCount', 'savedCount', 'articleCount', 'journalCount', 'newsCount',
-          'duplicateCount', 'invalidCount', 'errorCount', 'activeSourceName',
+          'duplicateCount', 'filteredCount', 'invalidCount', 'errorCount', 'activeSourceName',
           'lastMessage', 'createdAt', 'updatedAt'
         ])
         && data.ownerId == userId
@@ -157,6 +158,7 @@ service cloud.firestore {
         && data.journalCount is int && data.journalCount >= 0
         && data.newsCount is int && data.newsCount >= 0
         && data.duplicateCount is int && data.duplicateCount >= 0
+        && (!('filteredCount' in data) || (data.filteredCount is int && data.filteredCount >= 0))
         && data.invalidCount is int && data.invalidCount >= 0
         && data.errorCount is int && data.errorCount >= 0
         && isValidString(data.activeSourceName, 0, 200)
@@ -173,7 +175,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'jobId', 'batchNumber', 'sourceId', 'sourceName',
-          'foundCount', 'savedCount', 'duplicateCount', 'invalidCount',
+          'foundCount', 'savedCount', 'duplicateCount', 'filteredCount', 'invalidCount',
           'errorCount', 'status', 'createdAt'
         ])
         && data.ownerId == userId
@@ -184,6 +186,7 @@ service cloud.firestore {
         && data.foundCount is int && data.foundCount >= 0
         && data.savedCount is int && data.savedCount >= 0
         && data.duplicateCount is int && data.duplicateCount >= 0
+        && (!('filteredCount' in data) || (data.filteredCount is int && data.filteredCount >= 0))
         && data.invalidCount is int && data.invalidCount >= 0
         && data.errorCount is int && data.errorCount >= 0
         && data.status in ['COMPLETED', 'FAILED', 'PARTIAL']
@@ -355,7 +358,7 @@ service cloud.firestore {
           && (
             isAdmin()
             || incoming().diff(existing()).affectedKeys().hasOnly([
-              'isActive', 'foundCount', 'savedCount', 'duplicateCount',
+              'isActive', 'foundCount', 'savedCount', 'duplicateCount', 'filteredCount',
               'errorCount', 'lastCursor', 'lastError', 'lastCheckedAt', 'updatedAt'
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'url', 'isActive', 'updatedAt'])
@@ -385,8 +388,8 @@ service cloud.firestore {
               !(existing().status in ['COMPLETED', 'STOPPED'])
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'foundCount', 'savedCount', 'articleCount',
-                'journalCount', 'newsCount', 'duplicateCount', 'invalidCount',
-                'errorCount', 'activeSourceName', 'lastMessage', 'updatedAt'
+                'journalCount', 'newsCount', 'duplicateCount', 'filteredCount',
+                'invalidCount', 'errorCount', 'activeSourceName', 'lastMessage', 'updatedAt'
               ])
             )
           );

@@ -4,9 +4,10 @@ import re
 from typing import Any
 from urllib.parse import quote_plus
 
-from collectors.rss_collector import fetch_rss_paginated, requests as safe_requests
+from collectors.rss_collector import _FILTER_STATE, fetch_rss_paginated, requests as safe_requests
 from collectors.sitemap_collector import fetch_sitemap_items
 from config.settings import DEFAULT_SETTINGS
+from core.keyword_engine import match_news_keywords
 from utils.helpers import normalize_whitespace
 
 
@@ -53,10 +54,12 @@ def fetch_news(
         )
 
     if source_type == "SITEMAP":
+        _FILTER_STATE.filtered_count = 0
         items = fetch_sitemap_items(url, name, "NEWS", keywords=keywords, limit=req_limit, timeout=timeout)
         return items, "done", True
 
     headers = {"User-Agent": DEFAULT_SETTINGS["user_agent"]}
+    _FILTER_STATE.filtered_count = 0
 
     # Google News Indonesia Search RSS API (supports keyword rotation across 100 items/query)
     if "news.google.com/rss/search" in lower_url:
@@ -86,7 +89,7 @@ def fetch_news(
         exhausted = next_kw >= len(kw_list)
         return items, json.dumps({"kw_idx": 0 if exhausted else next_kw, "page": 1}), exhausted
 
-    # WordPress REST API (e.g., Mongabay Indonesia deep multi-page news archive)
+    # WordPress REST API (e.g., Mongabay Indonesia / CIFOR deep multi-page news archive)
     if "/wp-json/wp/v2/posts" in lower_url:
         kw_idx, page = _parse_api_cursor(cursor, default_page=1)
         params: dict[str, Any] = {"per_page": min(req_limit, 100), "page": page}
@@ -96,6 +99,7 @@ def fetch_news(
         if not isinstance(rows, list):
             rows = []
         results: list[dict[str, Any]] = []
+        filtered_count = 0
         for row in rows:
             title = _strip_html((row.get("title") or {}).get("rendered"))
             item_url = str(row.get("link") or "").strip()
@@ -104,6 +108,11 @@ def fetch_news(
             excerpt = _strip_html((row.get("excerpt") or {}).get("rendered"))
             body = _strip_html((row.get("content") or {}).get("rendered")) or excerpt or title
             guid = str((row.get("guid") or {}).get("rendered") or row.get("id") or item_url).strip()
+            haystack = f"{title} {excerpt} {body} {item_url}".lower()
+            matched, matched_kws = match_news_keywords(haystack, keywords)
+            if not matched:
+                filtered_count += 1
+                continue
             results.append({
                 "title": title,
                 "description": excerpt or body[:1200] or title,
@@ -117,8 +126,9 @@ def fetch_news(
                 "author": name,
                 "published_at": str(row.get("date") or ""),
                 "language": "id",
-                "keywords": [k for k in keywords[:8] if k and k != "*"] or ["indonesia"],
+                "keywords": matched_kws[:10] if matched_kws else ([k for k in keywords[:8] if k and k != "*"] or ["indonesia"]),
             })
+        _FILTER_STATE.filtered_count = filtered_count
         exhausted = len(rows) < min(req_limit, 100)
         return results, json.dumps({"kw_idx": kw_idx, "page": 1 if exhausted else page + 1}), exhausted
 

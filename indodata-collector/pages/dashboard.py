@@ -24,18 +24,24 @@ def render(repo) -> None:
         st.divider()
         st.subheader("Monitor Khusus Berita (NEWS Collector)")
         n1, n2, n3, n4 = st.columns(4)
-        n1.metric("Total Berita Ditemukan", format_int(news_metrics["news_found"]))
-        n2.metric("Berita Baru Disimpan", format_int(news_metrics["news_saved"]))
-        n3.metric("Berita Duplikat", format_int(news_metrics["news_duplicates"]))
-        n4.metric("Berita Gagal Diproses", format_int(news_metrics["news_failed"]))
+        n1.metric("Total Berita Tersimpan", format_int(news_metrics["news_saved"]))
+        n2.metric("Berita Baru per Sesi", format_int(news_metrics.get("session_news_saved", 0)))
+        n3.metric("Item Ditemukan", format_int(news_metrics["news_found"]))
+        n4.metric("Item Duplikat", format_int(news_metrics["news_duplicates"]))
 
-        n5, n6, n7, _ = st.columns(4)
-        n5.metric("Sumber Berita Aktif", format_int(news_metrics["news_active_sources"]))
-        n6.metric("Sumber Berita Gagal", format_int(news_metrics["news_error_sources"]))
-        n7.metric("Halaman / Feed Diproses", format_int(news_metrics["news_pages_processed"]))
+        n5, n6, n7, n8 = st.columns(4)
+        n5.metric("Item Ditolak Filter", format_int(news_metrics.get("news_filtered_out", 0)))
+        n6.metric("Item Gagal Disimpan", format_int(news_metrics["news_failed"]))
+        n7.metric("Feed Berhasil", format_int(news_metrics.get("news_feeds_succeeded", 0)))
+        n8.metric("Feed Gagal", format_int(news_metrics.get("news_feeds_failed", 0)))
+
+        n9, n10, n11, _ = st.columns(4)
+        n9.metric("Sumber Berita Aktif", format_int(news_metrics["news_active_sources"]))
+        n10.metric("Sumber Berita Error", format_int(news_metrics["news_error_sources"]))
+        n11.metric("Pagination Diproses", format_int(news_metrics["news_pages_processed"]))
 
         if news_metrics["news_per_source"]:
-            st.markdown("**Data Berita Baru per Sumber**")
+            st.markdown("**Berita Baru per Sumber**")
             st.dataframe(
                 [
                     {
@@ -45,6 +51,7 @@ def render(repo) -> None:
                         "Ditemukan": int(s["found_count"]),
                         "Berita Baru": int(s["saved_count"]),
                         "Duplikat": int(s["duplicate_count"]),
+                        "Difilter": int(s.get("filtered_count", 0)),
                         "Error": int(s["error_count"]),
                         "Error Terakhir": s.get("last_error") or "-",
                     }

@@ -37,22 +37,23 @@ const SYNONYM_GROUPS: Record<string, string[]> = {
     'Diplomacy', 'President', 'Minister', 'Legislation', 'Governance',
   ],
   conflict: [
-    'Conflict', 'Konflik', 'War', 'Perang', 'Armed Conflict', 'Military Conflict',
+    'Conflict', 'Konflik', 'War', 'Perang', 'Invasion', 'Invasi', 'Armed Conflict', 'Military Conflict',
     'Civil War', 'Russia Ukraine War', 'Israel Palestine Conflict',
     'Perang Rusia Ukraina', 'Konflik Timur Tengah', 'Perselisihan', 'Sengketa',
-    'Ketegangan', 'Bentrokan', 'Serangan', 'Gencatan Senjata', 'Krisis',
+    'Ketegangan', 'Bentrokan', 'Serangan', 'Serbuan', 'Gencatan Senjata', 'Krisis',
     'Militer', 'Keamanan', 'Pertahanan', 'TNI', 'Polri', 'Ukraine', 'Ukraina',
     'Russia', 'Rusia', 'Gaza', 'Israel', 'Palestine', 'Palestina',
     'Middle East', 'Timur Tengah', 'Attack', 'Clashes', 'Ceasefire',
-    'Tension', 'Crisis', 'Security', 'Geopolitik', 'Demonstrasi', 'Ricuh',
+    'Tension', 'Crisis', 'Security', 'Geopolitik', 'Ketegangan Geopolitik',
+    'Demonstrasi', 'Ricuh', 'Diplomasi', 'Sanksi',
   ],
   konflik: [
-    'Konflik', 'Conflict', 'Perang', 'War', 'Armed Conflict',
+    'Konflik', 'Conflict', 'Perang', 'War', 'Invasi', 'Invasion', 'Armed Conflict',
     'Ketegangan Geopolitik', 'Konflik Timur Tengah', 'Perang Rusia Ukraina',
-    'Perselisihan', 'Sengketa', 'Ketegangan', 'Bentrokan', 'Serangan',
-    'Gencatan Senjata', 'Krisis', 'Militer', 'Keamanan', 'Pertahanan',
-    'Ukraina', 'Ukraine', 'Rusia', 'Russia', 'Gaza', 'Israel',
-    'Palestina', 'Palestine', 'Geopolitik', 'Diplomasi', 'Papua', 'Demo',
+    'Perselisihan', 'Sengketa', 'Pertikaian', 'Ketegangan', 'Bentrokan', 'Serangan',
+    'Serbuan', 'Baku Tembak', 'Gencatan Senjata', 'Krisis', 'Militer', 'Keamanan',
+    'Pertahanan', 'Ukraina', 'Ukraine', 'Rusia', 'Russia', 'Gaza', 'Israel',
+    'Palestina', 'Palestine', 'Timur Tengah', 'Geopolitik', 'Diplomasi', 'Sanksi', 'Papua', 'Demo',
   ],
   economy: [
     'Economy', 'Ekonomi', 'Inflation', 'Inflasi', 'Macroeconomics',
@@ -67,6 +68,33 @@ const SYNONYM_GROUPS: Record<string, string[]> = {
     'Keuangan', 'Finance', 'Pasar', 'Rupiah', 'Bank Indonesia', 'IHSG',
     'Bisnis', 'Harga', 'APBN', 'Pajak', 'UMKM', 'Industri', 'Energi',
   ],
+  bisnis: [
+    'Bisnis', 'Business', 'Ekonomi', 'Economy', 'Perusahaan', 'Korporasi',
+    'Startup', 'UMKM', 'Investasi', 'Saham', 'Bursa', 'Pasar Modal', 'Syariah',
+    'Wirausaha', 'Entrepreneur', 'Pendapatan', 'Laba', 'Industri', 'Ritel',
+  ],
+  business: [
+    'Business', 'Bisnis', 'Corporate', 'Company', 'Startup', 'Investment',
+    'Market', 'Finance', 'Commerce', 'Trade', 'Entrepreneurship', 'Retail',
+  ],
+  hukum: [
+    'Hukum', 'Law', 'Legal', 'Pengadilan', 'Mahkamah Agung', 'MK', 'KPK',
+    'Kejaksaan', 'Polri', 'Polisi', 'Jaksa', 'Hakim', 'Tersangka', 'Korupsi',
+    'Pidana', 'Perdata', 'Undang-Undang', 'Regulasi', 'KUHP', 'Ham',
+  ],
+  law: [
+    'Law', 'Hukum', 'Legal', 'Court', 'Justice', 'Legislation', 'Regulation',
+    'Crime', 'Police', 'Prosecution', 'Corruption', 'Constitution', 'Human Rights',
+  ],
+  lingkungan: [
+    'Lingkungan', 'Environment', 'Iklim', 'Perubahan Iklim', 'Climate Change',
+    'Hutan', 'Kehutanan', 'Konservasi', 'Polusi', 'Emisi', 'Energi Terbarukan',
+    'Bencana', 'Banjir', 'Longsor', 'Karhutla', 'Satwa', 'Biodiversitas', 'BMKG',
+  ],
+  environment: [
+    'Environment', 'Lingkungan', 'Climate', 'Forest', 'Conservation', 'Pollution',
+    'Sustainability', 'Biodiversity', 'Renewable Energy', 'Ecology',
+  ],
   climate: [
     'Climate Change', 'Perubahan Iklim', 'Global Warming', 'Pemanasan Global',
     'Renewable Energy', 'Energi Terbarukan', 'Carbon Emissions', 'Emisi Karbon',
@@ -75,11 +103,11 @@ const SYNONYM_GROUPS: Record<string, string[]> = {
   health: [
     'Public Health', 'Kesehatan Masyarakat', 'Epidemiology', 'Pandemic', 'Pandemi',
     'Clinical Research', 'Kesehatan Global', 'Kesehatan', 'Health',
-    'Rumah Sakit', 'Dokter', 'Obat', 'Vaksin', 'BPJS', 'Kemenkes',
+    'Rumah Sakit', 'Dokter', 'Obat', 'Vaksin', 'BPJS', 'Kemenkes', 'Nutrition',
   ],
   kesehatan: [
     'Kesehatan', 'Health', 'Rumah Sakit', 'Kemenkes', 'BPJS', 'Dokter',
-    'Penyakit', 'Vaksin', 'Obat', 'Gizi', 'Masyarakat', 'Medis',
+    'Penyakit', 'Vaksin', 'Obat', 'Gizi', 'Masyarakat', 'Medis', 'Stunting', 'Diet',
   ],
   ai: [
     'Artificial Intelligence', 'Kecerdasan Buatan', 'Machine Learning',

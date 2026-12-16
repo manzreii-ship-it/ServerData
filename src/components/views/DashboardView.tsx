@@ -159,27 +159,58 @@ export function DashboardView({
 
         <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
           <div className="p-5">
-            <div className="text-xs font-medium text-slate-500">Total Berita Ditemukan</div>
-            <div className="mt-2 text-2xl font-semibold text-slate-900 font-mono-num">
-              {fmt(metrics.newsMetrics.newsFound)}
-            </div>
-          </div>
-          <div className="p-5">
-            <div className="text-xs font-medium text-slate-500">Berita Baru Disimpan</div>
+            <div className="text-xs font-medium text-slate-500">Total Berita Tersimpan</div>
             <div className="mt-2 text-2xl font-semibold text-emerald-700 font-mono-num">
               {fmt(metrics.newsMetrics.newsSaved)}
             </div>
           </div>
           <div className="p-5">
-            <div className="text-xs font-medium text-slate-500">Berita Duplikat</div>
+            <div className="text-xs font-medium text-slate-500">Berita Baru per Sesi</div>
+            <div className="mt-2 text-2xl font-semibold text-slate-900 font-mono-num">
+              {fmt(metrics.newsMetrics.sessionNewsSaved)}
+            </div>
+          </div>
+          <div className="p-5">
+            <div className="text-xs font-medium text-slate-500">Item Ditemukan</div>
+            <div className="mt-2 text-2xl font-semibold text-slate-900 font-mono-num">
+              {fmt(metrics.newsMetrics.newsFound)}
+            </div>
+          </div>
+          <div className="p-5">
+            <div className="text-xs font-medium text-slate-500">Item Duplikat</div>
             <div className="mt-2 text-2xl font-semibold text-amber-700 font-mono-num">
               {fmt(metrics.newsMetrics.newsDuplicates)}
             </div>
           </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
           <div className="p-5">
-            <div className="text-xs font-medium text-slate-500">Berita Gagal Diproses</div>
-            <div className="mt-2 text-2xl font-semibold text-red-700 font-mono-num">
+            <div className="text-xs font-medium text-slate-500">Item Ditolak Filter</div>
+            <div className="mt-2 text-xl font-semibold text-slate-900 font-mono-num">
+              {fmt(metrics.newsMetrics.newsFilteredOut)}
+            </div>
+          </div>
+          <div className="p-5">
+            <div className="text-xs font-medium text-slate-500">Item Gagal Disimpan</div>
+            <div className="mt-2 text-xl font-semibold text-red-700 font-mono-num">
               {fmt(metrics.newsMetrics.newsFailed)}
+            </div>
+          </div>
+          <div className="p-5">
+            <div className="text-xs font-medium text-slate-500">Feed Berhasil</div>
+            <div className="mt-2 text-xl font-semibold text-emerald-700 font-mono-num">
+              {fmt(metrics.newsMetrics.newsFeedsSucceeded)}
+            </div>
+          </div>
+          <div className="p-5">
+            <div className="text-xs font-medium text-slate-500">Feed Gagal</div>
+            <div
+              className={`mt-2 text-xl font-semibold font-mono-num ${
+                metrics.newsMetrics.newsFeedsFailed > 0 ? 'text-red-700' : 'text-slate-900'
+              }`}
+            >
+              {fmt(metrics.newsMetrics.newsFeedsFailed)}
             </div>
           </div>
         </div>
@@ -192,7 +223,7 @@ export function DashboardView({
             </div>
           </div>
           <div className="p-5">
-            <div className="text-xs font-medium text-slate-500">Sumber Berita Gagal</div>
+            <div className="text-xs font-medium text-slate-500">Sumber Berita Error</div>
             <div
               className={`mt-2 text-xl font-semibold font-mono-num ${
                 metrics.newsMetrics.newsErrorSources > 0 ? 'text-red-700' : 'text-slate-900'
@@ -202,7 +233,7 @@ export function DashboardView({
             </div>
           </div>
           <div className="p-5">
-            <div className="text-xs font-medium text-slate-500">Halaman / Feed Diproses</div>
+            <div className="text-xs font-medium text-slate-500">Pagination Diproses</div>
             <div className="mt-2 text-xl font-semibold text-slate-900 font-mono-num">
               {fmt(metrics.newsMetrics.newsPagesProcessed)}
             </div>
@@ -210,7 +241,7 @@ export function DashboardView({
         </div>
 
         <div className="p-6">
-          <h3 className="text-sm font-semibold text-slate-900">Data Berita Baru per Sumber</h3>
+          <h3 className="text-sm font-semibold text-slate-900">Berita Baru per Sumber</h3>
           {metrics.newsMetrics.newsPerSource.length > 0 ? (
             <div className="mt-3 max-h-72 overflow-y-auto overflow-x-auto">
               <table className="w-full text-left border-collapse text-sm">
@@ -221,6 +252,7 @@ export function DashboardView({
                     <th className="py-2 pr-4 font-medium text-right">Ditemukan</th>
                     <th className="py-2 pr-4 font-medium text-right">Baru Disimpan</th>
                     <th className="py-2 pr-4 font-medium text-right">Duplikat</th>
+                    <th className="py-2 pr-4 font-medium text-right">Difilter</th>
                     <th className="py-2 font-medium text-right">Error</th>
                   </tr>
                 </thead>
@@ -234,6 +266,7 @@ export function DashboardView({
                         {fmt(src.savedCount)}
                       </td>
                       <td className="py-2 pr-4 text-right font-mono-num text-amber-700">{fmt(src.duplicateCount)}</td>
+                      <td className="py-2 pr-4 text-right font-mono-num text-slate-600">{fmt(src.filteredCount)}</td>
                       <td className="py-2 text-right font-mono-num text-red-700">{fmt(src.errorCount)}</td>
                     </tr>
                   ))}

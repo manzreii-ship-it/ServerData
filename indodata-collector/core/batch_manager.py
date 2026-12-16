@@ -42,6 +42,7 @@ class BatchManager:
         checkpoint: CheckpointState,
         raw_items: list[dict[str, Any]],
         source_name: str,
+        filtered_count: int = 0,
     ) -> tuple[dict[str, int], CheckpointState]:
         t_db_start = time.monotonic()
         remaining_needed = max(0, target_count - checkpoint.saved_total)
@@ -168,6 +169,7 @@ class BatchManager:
             journal_saved=journal_saved,
             news_saved=news_saved,
             duplicate_count=duplicate_count,
+            filtered_count=filtered_count,
             invalid_count=invalid_count,
             error_count=0,
             batch_status="COMPLETED",
@@ -180,6 +182,7 @@ class BatchManager:
             found_delta=found_count,
             saved_delta=saved_count,
             dup_delta=duplicate_count,
+            filtered_delta=filtered_count,
             last_cursor=checkpoint.source_cursors.get(source_name),
         )
 
@@ -189,6 +192,7 @@ class BatchManager:
             "found": found_count,
             "saved": saved_count,
             "duplicate": duplicate_count,
+            "filtered": filtered_count,
             "invalid": invalid_count,
             "db_save_ms": db_ms,
         }
@@ -388,6 +392,7 @@ class BatchManager:
                     checkpoint=checkpoint,
                     raw_items=raw_items,
                     source_name=src["name"],
+                    filtered_count=int(outcome.get("filtered_count") or 0),
                 )
                 scheduler.record_outcome(
                     src["name"],

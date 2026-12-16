@@ -8,6 +8,7 @@ from urllib.robotparser import RobotFileParser
 from collectors.article_collector import fetch_articles
 from collectors.journal_collector import fetch_journals
 from collectors.news_collector import fetch_news
+from collectors.rss_collector import consume_last_filtered_count
 from config.settings import DEFAULT_SETTINGS
 
 
@@ -251,24 +252,29 @@ class SourceManager:
             t0 = time.monotonic()
             name = src["name"]
             try:
+                consume_last_filtered_count()
                 items, next_cursor, exhausted = self.fetch_from_source(
                     source=src,
                     keywords=keywords,
                     cursor=cursors.get(name, src.get("last_cursor") or ""),
                     limit=limits.get(name, 25),
                 )
+                filtered_count = consume_last_filtered_count()
                 return {
                     "source": src,
                     "items": items,
+                    "filtered_count": filtered_count,
                     "next_cursor": next_cursor,
                     "exhausted": exhausted,
                     "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
                     "error": None,
                 }
             except Exception as exc:
+                consume_last_filtered_count()
                 return {
                     "source": src,
                     "items": [],
+                    "filtered_count": 0,
                     "next_cursor": cursors.get(name, ""),
                     "exhausted": True,
                     "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),

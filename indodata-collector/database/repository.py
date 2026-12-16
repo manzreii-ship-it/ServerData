@@ -75,6 +75,7 @@ class DataRepository:
                     """
                     SELECT
                         COALESCE(SUM(found_count), 0)::BIGINT AS news_found,
+                        COALESCE(SUM(filtered_count), 0)::BIGINT AS news_filtered_out,
                         COALESCE(SUM(error_count), 0)::BIGINT AS news_source_errors,
                         COUNT(*) FILTER (WHERE is_active = TRUE)::BIGINT AS news_active_sources,
                         COUNT(*) FILTER (WHERE error_count > 0)::BIGINT AS news_error_sources
@@ -88,7 +89,10 @@ class DataRepository:
                     """
                     SELECT
                         COUNT(cb.id)::BIGINT AS news_pages_processed,
-                        COALESCE(SUM(cb.invalid_count + cb.error_count), 0)::BIGINT AS news_batch_failed
+                        COUNT(cb.id) FILTER (WHERE cb.status <> 'FAILED')::BIGINT AS news_feeds_succeeded,
+                        COUNT(cb.id) FILTER (WHERE cb.status = 'FAILED')::BIGINT AS news_feeds_failed,
+                        COALESCE(SUM(cb.invalid_count + cb.error_count), 0)::BIGINT AS news_batch_failed,
+                        COALESCE(SUM(cb.filtered_count), 0)::BIGINT AS news_batch_filtered
                     FROM collection_batches cb
                     JOIN sources s ON s.name = cb.source_name
                     WHERE s.category = 'NEWS';
@@ -98,9 +102,20 @@ class DataRepository:
 
                 cur.execute(
                     """
+                    SELECT COALESCE(news_count, 0)::BIGINT AS session_news_saved
+                    FROM collection_jobs
+                    WHERE categories::text LIKE '%%NEWS%%' OR news_count > 0
+                    ORDER BY created_at DESC
+                    LIMIT 1;
+                    """
+                )
+                job_row = _fetchone_dict(cur) or {}
+
+                cur.execute(
+                    """
                     SELECT
                         name, source_type, is_active, found_count, saved_count,
-                        duplicate_count, error_count, last_cursor, last_error, last_checked_at
+                        duplicate_count, filtered_count, error_count, last_cursor, last_error, last_checked_at
                     FROM sources
                     WHERE category = 'NEWS'
                     ORDER BY saved_count DESC, found_count DESC, id ASC;
@@ -109,11 +124,19 @@ class DataRepository:
                 per_source = _fetchall_dict(cur)
 
                 news_failed = int(batch_agg.get("news_batch_failed", 0)) or int(src_agg.get("news_source_errors", 0))
+                news_filtered_out = max(
+                    int(src_agg.get("news_filtered_out", 0)),
+                    int(batch_agg.get("news_batch_filtered", 0)),
+                )
                 return {
                     "news_found": int(src_agg.get("news_found", 0)),
                     "news_saved": int(saved_row.get("news_saved", 0)),
+                    "session_news_saved": int(job_row.get("session_news_saved", 0)),
                     "news_duplicates": int(dup_row.get("news_duplicates", 0)),
+                    "news_filtered_out": news_filtered_out,
                     "news_failed": news_failed,
+                    "news_feeds_succeeded": int(batch_agg.get("news_feeds_succeeded", 0)),
+                    "news_feeds_failed": int(batch_agg.get("news_feeds_failed", 0)),
                     "news_active_sources": int(src_agg.get("news_active_sources", 0)),
                     "news_error_sources": int(src_agg.get("news_error_sources", 0)),
                     "news_pages_processed": int(batch_agg.get("news_pages_processed", 0)),
@@ -153,6 +176,7 @@ class DataRepository:
         found_delta: int = 0,
         saved_delta: int = 0,
         dup_delta: int = 0,
+        filtered_delta: int = 0,
         err_delta: int = 0,
         last_cursor: str | None = None,
         last_error: str | None = None,
@@ -165,6 +189,7 @@ class DataRepository:
                     SET found_count = found_count + %s,
                         saved_count = saved_count + %s,
                         duplicate_count = duplicate_count + %s,
+                        filtered_count = filtered_count + %s,
                         error_count = error_count + %s,
                         last_cursor = COALESCE(%s, last_cursor),
                         last_error = COALESCE(%s, last_error),
@@ -172,7 +197,7 @@ class DataRepository:
                         updated_at = NOW()
                     WHERE name = %s;
                     """,
-                    (found_delta, saved_delta, dup_delta, err_delta, last_cursor, last_error, source_name),
+                    (found_delta, saved_delta, dup_delta, filtered_delta, err_delta, last_cursor, last_error, source_name),
                 )
 
     def toggle_source(self, source_id: int, is_active: bool) -> None:
@@ -472,6 +497,7 @@ class DataRepository:
         last_source_index: int,
         source_cursors: dict[str, str],
         checked_keywords: list[str],
+        filtered_count: int = 0,
     ) -> None:
         with db_transaction() as conn:
             with conn.cursor() as cur:
@@ -479,12 +505,12 @@ class DataRepository:
                     """
                     INSERT INTO collection_batches (
                         job_id, batch_number, source_name, found_count, saved_count,
-                        duplicate_count, invalid_count, error_count, status
+                        duplicate_count, filtered_count, invalid_count, error_count, status
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (job_id, batch_number) DO NOTHING;
                     """,
-                    (job_id, batch_number, source_name, found_count, saved_count, duplicate_count, invalid_count, error_count, batch_status),
+                    (job_id, batch_number, source_name, found_count, saved_count, duplicate_count, filtered_count, invalid_count, error_count, batch_status),
                 )
                 cur.execute(
                     """
@@ -495,6 +521,7 @@ class DataRepository:
                         journal_count = journal_count + %s,
                         news_count = news_count + %s,
                         duplicate_count = duplicate_count + %s,
+                        filtered_count = filtered_count + %s,
                         invalid_count = invalid_count + %s,
                         error_count = error_count + %s,
                         active_source_name = %s,
@@ -503,7 +530,7 @@ class DataRepository:
                     """,
                     (
                         found_count, saved_count, article_saved, journal_saved, news_saved,
-                        duplicate_count, invalid_count, error_count, source_name, job_id,
+                        duplicate_count, filtered_count, invalid_count, error_count, source_name, job_id,
                     ),
                 )
                 cur.execute(

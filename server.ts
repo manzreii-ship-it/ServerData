@@ -183,6 +183,7 @@ interface ScrapedItem {
 
 async function fetchJsonWithTimeout(url: string): Promise<{ status: number; data: unknown }> {
   const res = await fetch(url, {
+    redirect: 'follow',
     headers: {
       'User-Agent': USER_AGENT,
       Accept: 'application/json, text/plain, */*',
@@ -190,7 +191,8 @@ async function fetchJsonWithTimeout(url: string): Promise<{ status: number; data
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!res.ok) {
-    const err = new Error(`HTTP ${res.status} dari ${new URL(url).hostname}`) as Error & { statusCode?: number };
+    const label = res.status === 429 ? 'HTTP 429 (Rate Limit)' : `HTTP ${res.status}`;
+    const err = new Error(`${label} dari ${new URL(url).hostname}`) as Error & { statusCode?: number };
     err.statusCode = res.status;
     throw err;
   }
@@ -200,6 +202,7 @@ async function fetchJsonWithTimeout(url: string): Promise<{ status: number; data
 
 async function fetchTextWithTimeout(url: string): Promise<string> {
   const res = await fetch(url, {
+    redirect: 'follow',
     headers: {
       'User-Agent': USER_AGENT,
       Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, text/html;q=0.9, */*;q=0.8',
@@ -207,7 +210,8 @@ async function fetchTextWithTimeout(url: string): Promise<string> {
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!res.ok) {
-    const err = new Error(`HTTP ${res.status} dari ${new URL(url).hostname}`) as Error & { statusCode?: number };
+    const label = res.status === 429 ? 'HTTP 429 (Rate Limit)' : `HTTP ${res.status}`;
+    const err = new Error(`${label} dari ${new URL(url).hostname}`) as Error & { statusCode?: number };
     err.statusCode = res.status;
     throw err;
   }
@@ -290,7 +294,7 @@ interface RssCursorState {
 }
 
 function shortSig(value: string): string {
-  return createHash('sha1').update(value).digest('hex').slice(0, 10);
+  return createHash('sha1').update(value).digest('hex').slice(0, 8);
 }
 
 function parseRssCursor(cursor: string): RssCursorState {
@@ -317,11 +321,11 @@ function parseRssCursor(cursor: string): RssCursorState {
 }
 
 function serializeRssCursor(state: RssCursorState): string {
-  const compactSeen = state.seenGuids.slice(-30).map((g) => (g.length > 12 ? shortSig(g) : g));
+  const compactSeen = state.seenGuids.slice(-34).map((g) => (g.length > 10 ? shortSig(g) : g));
   const payload = {
     offset: state.offset,
-    lastGuid: state.lastGuid.slice(0, 100),
-    lastUrl: state.lastUrl.slice(0, 140),
+    lastGuid: state.lastGuid.slice(0, 60),
+    lastUrl: state.lastUrl.slice(0, 80),
     seenGuids: compactSeen,
   };
   let encoded = JSON.stringify(payload);
@@ -476,7 +480,7 @@ async function scrapeSource(params: {
   cursor: string;
   limit: number;
   respectRobotsTxt: boolean;
-}): Promise<{ items: ScrapedItem[]; nextCursor: string; exhausted: boolean }> {
+}): Promise<{ items: ScrapedItem[]; nextCursor: string; exhausted: boolean; filteredOutCount: number }> {
   const parsedUrl = await validatePublicHttpUrl(params.url);
   if (params.respectRobotsTxt) {
     const allowed = await isAllowedByRobots(parsedUrl);
@@ -498,6 +502,7 @@ async function scrapeSource(params: {
         items: [],
         nextCursor: serializeRssCursor({ offset: 0, lastGuid: '', lastUrl: '', seenGuids: [] }),
         exhausted: true,
+        filteredOutCount: 0,
       };
     }
 
@@ -507,9 +512,10 @@ async function scrapeSource(params: {
     const seenList = [...state.seenGuids];
     let lastGuid = state.lastGuid;
     let lastUrl = state.lastUrl;
+    let filteredOutCount = 0;
 
     const items: ScrapedItem[] = [];
-    const isIndoSource = /antara|tempo|republika|cnnindonesia|cnbcindonesia|detik|sindonews|okezone|viva|jpnn|liputan6|rri|kumparan|katadata|bbc indonesia|dw indonesia|mongabay|gl=id|hl=id|indonesia/i.test(
+    const isIndoSource = /antara|tempo|republika|cnnindonesia|cnbcindonesia|detik|sindonews|okezone|viva|jpnn|liputan6|rri|kumparan|katadata|bbc indonesia|dw indonesia|mongabay|cifor|forestsnews|gl=id|hl=id|indonesia/i.test(
       `${params.name} ${params.url}`,
     );
 
@@ -550,11 +556,15 @@ async function scrapeSource(params: {
       let matchedKws: string[] = [];
       if (params.category === 'NEWS') {
         const res = matchNewsContext(hay, kwList);
-        if (!res.matched) continue;
+        if (!res.matched) {
+          filteredOutCount += 1;
+          continue;
+        }
         matchedKws = res.matchedKws;
       } else {
         matchedKws = kwLower.filter((kw) => matchesKeyword(hay, kw));
         if (kwLower.length > 0 && matchedKws.length === 0) {
+          filteredOutCount += 1;
           continue;
         }
       }
@@ -591,7 +601,7 @@ async function scrapeSource(params: {
       lastUrl,
       seenGuids: seenList,
     });
-    return { items, nextCursor, exhausted };
+    return { items, nextCursor, exhausted, filteredOutCount };
   }
 
   if (params.sourceType === 'SITEMAP') {
@@ -600,6 +610,7 @@ async function scrapeSource(params: {
     const urlset = parsed.urlset as Record<string, unknown> | undefined;
     const rawUrls = urlset?.url ? (Array.isArray(urlset.url) ? urlset.url : [urlset.url]) : [];
     const items: ScrapedItem[] = [];
+    let filteredOutCount = 0;
 
     for (const u of rawUrls.slice(0, Math.min(limit, 15))) {
       const rec = u as Record<string, unknown>;
@@ -607,6 +618,7 @@ async function scrapeSource(params: {
       const lastmod = String(rec.lastmod || '').trim();
       if (!loc) continue;
       if (kwLower.length > 0 && !kwLower.some((kw) => loc.toLowerCase().includes(kw.replace(/\s+/g, '-')) || loc.toLowerCase().includes(kw))) {
+        filteredOutCount += 1;
         continue;
       }
       try {
@@ -637,7 +649,7 @@ async function scrapeSource(params: {
         continue;
       }
     }
-    return { items, nextCursor: 'done', exhausted: true };
+    return { items, nextCursor: 'done', exhausted: true, filteredOutCount };
   }
 
   // API sources with keyword rotation cursor { kwIdx, pos }
@@ -688,7 +700,7 @@ async function scrapeSource(params: {
     const nextKwIdx = rawItems.length < limit ? state.kwIdx + 1 : state.kwIdx;
     const nextPos = rawItems.length < limit ? 0 : state.pos + rawItems.length;
     const exhausted = nextKwIdx >= effectiveKeywords.length;
-    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted };
+    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted, filteredOutCount: 0 };
   }
 
   if (lowerUrl.includes('api.openalex.org')) {
@@ -740,7 +752,7 @@ async function scrapeSource(params: {
     const nextKwIdx = rawItems.length < limit ? state.kwIdx + 1 : state.kwIdx;
     const nextPos = rawItems.length < limit ? 1 : state.pos + 1;
     const exhausted = nextKwIdx >= effectiveKeywords.length;
-    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted };
+    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted, filteredOutCount: 0 };
   }
 
   if (lowerUrl.includes('doaj.org')) {
@@ -788,7 +800,7 @@ async function scrapeSource(params: {
     const nextKwIdx = rawItems.length < limit ? state.kwIdx + 1 : state.kwIdx;
     const nextPos = rawItems.length < limit ? 1 : state.pos + 1;
     const exhausted = nextKwIdx >= effectiveKeywords.length;
-    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted };
+    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted, filteredOutCount: 0 };
   }
 
   if (lowerUrl.includes('semanticscholar.org')) {
@@ -833,7 +845,7 @@ async function scrapeSource(params: {
     const nextKwIdx = rawItems.length < limit ? state.kwIdx + 1 : state.kwIdx;
     const nextPos = rawItems.length < limit ? 0 : state.pos + rawItems.length;
     const exhausted = nextKwIdx >= effectiveKeywords.length;
-    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted };
+    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted, filteredOutCount: 0 };
   }
 
   if (lowerUrl.includes('dev.to')) {
@@ -861,7 +873,7 @@ async function scrapeSource(params: {
     const nextKwIdx = rawItems.length < limit ? state.kwIdx + 1 : state.kwIdx;
     const nextPos = rawItems.length < limit ? 1 : state.pos + 1;
     const exhausted = nextKwIdx >= effectiveKeywords.length;
-    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted };
+    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted, filteredOutCount: 0 };
   }
 
   if (lowerUrl.includes('hn.algolia.com')) {
@@ -896,7 +908,7 @@ async function scrapeSource(params: {
     const nextKwIdx = hits.length < limit ? state.kwIdx + 1 : state.kwIdx;
     const nextPos = hits.length < limit ? 0 : state.pos + 1;
     const exhausted = nextKwIdx >= effectiveKeywords.length;
-    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted };
+    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted, filteredOutCount: 0 };
   }
 
   if (lowerUrl.includes('wikipedia.org')) {
@@ -928,7 +940,7 @@ async function scrapeSource(params: {
     const nextKwIdx = hits.length < limit ? state.kwIdx + 1 : state.kwIdx;
     const nextPos = hits.length < limit ? 0 : state.pos + hits.length;
     const exhausted = nextKwIdx >= effectiveKeywords.length;
-    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted };
+    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted, filteredOutCount: 0 };
   }
 
   if (lowerUrl.includes('news.google.com/rss/search')) {
@@ -980,6 +992,7 @@ async function scrapeSource(params: {
       items,
       nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: 1 }),
       exhausted,
+      filteredOutCount: 0,
     };
   }
 
@@ -990,6 +1003,7 @@ async function scrapeSource(params: {
     const { data } = await fetchJsonWithTimeout(apiUrl);
     const rows = Array.isArray(data) ? (data as Array<Record<string, unknown>>) : [];
     const items: ScrapedItem[] = [];
+    let filteredOutCount = 0;
     for (const row of rows) {
       const titleObj = row.title as Record<string, unknown> | undefined;
       const title = cleanText(titleObj?.rendered ?? row.title);
@@ -1001,6 +1015,12 @@ async function scrapeSource(params: {
       const body = cleanText(contentObj?.rendered ?? '') || excerpt || title;
       const guidObj = row.guid as Record<string, unknown> | undefined;
       const guid = cleanText(guidObj?.rendered ?? row.id ?? itemUrl);
+      const hay = `${title} ${excerpt} ${body} ${itemUrl}`.toLowerCase();
+      const kwMatch = matchNewsContext(hay, kwList);
+      if (!kwMatch.matched) {
+        filteredOutCount += 1;
+        continue;
+      }
       items.push({
         title,
         description: (excerpt || body).slice(0, 1500),
@@ -1014,7 +1034,7 @@ async function scrapeSource(params: {
         author: params.name,
         publishedAt: String(row.date || ''),
         language: 'id',
-        keywords: kwList.length > 0 ? kwList.slice(0, 8) : ['indonesia'],
+        keywords: kwMatch.matchedKws.length > 0 ? kwMatch.matchedKws : effectiveKeywords.slice(0, 5),
       });
     }
     const exhausted = rows.length < perPage;
@@ -1022,6 +1042,7 @@ async function scrapeSource(params: {
       items,
       nextCursor: JSON.stringify({ kwIdx: 0, pos: exhausted ? 1 : state.pos + 1 }),
       exhausted,
+      filteredOutCount,
     };
   }
 
@@ -1029,7 +1050,7 @@ async function scrapeSource(params: {
     const state = parseApiCursor(params.cursor, 0);
     const chunk = effectiveKeywords.slice(state.kwIdx, state.kwIdx + 4);
     if (chunk.length === 0) {
-      return { items: [], nextCursor: JSON.stringify({ kwIdx: 0, pos: 0 }), exhausted: true };
+      return { items: [], nextCursor: JSON.stringify({ kwIdx: 0, pos: 0 }), exhausted: true, filteredOutCount: 0 };
     }
     const queryExpr = `(${chunk.map((k) => (k.includes(' ') ? `"${k}"` : k)).join(' OR ')})`;
     const apiUrl = `${parsedUrl.origin}${parsedUrl.pathname}?query=${encodeURIComponent(queryExpr)}&mode=ArtList&maxrecords=${limit}&format=json&sort=DateDesc`;
@@ -1064,10 +1085,11 @@ async function scrapeSource(params: {
       items,
       nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: 0 }),
       exhausted,
+      filteredOutCount: 0,
     };
   }
 
-  return { items: [], nextCursor: 'done', exhausted: true };
+  return { items: [], nextCursor: 'done', exhausted: true, filteredOutCount: 0 };
 }
 
 async function startServer() {
@@ -1129,6 +1151,7 @@ async function startServer() {
         items: [],
         nextCursor: 'error',
         exhausted: true,
+        filteredOutCount: 0,
         elapsedMs: Math.round(performance.now() - startedAt),
         sourceError: {
           message,

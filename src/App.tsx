@@ -94,8 +94,12 @@ function WorkspaceShell() {
     newsMetrics: {
       newsFound: 0,
       newsSaved: 0,
+      sessionNewsSaved: 0,
       newsDuplicates: 0,
+      newsFilteredOut: 0,
       newsFailed: 0,
+      newsFeedsSucceeded: 0,
+      newsFeedsFailed: 0,
       newsActiveSources: 0,
       newsErrorSources: 0,
       newsPagesProcessed: 0,
@@ -155,6 +159,7 @@ function WorkspaceShell() {
       setUser(u);
       setAuthReady(true);
       if (u) {
+        setAuthError('');
         setLoadingWorkspace(true);
         try {
           await ensureUserWorkspace(u.uid, u.displayName || u.email || 'Collector');
@@ -459,6 +464,30 @@ function WorkspaceShell() {
         )}
 
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto">
+          {authError && (
+            <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="text-xs text-red-800 break-all">{authError}</div>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!user) return;
+                  setAuthError('');
+                  setLoadingWorkspace(true);
+                  try {
+                    await ensureUserWorkspace(user.uid, user.displayName || user.email || 'Collector');
+                    await refreshWorkspace(user.uid);
+                  } catch (err) {
+                    setAuthError(err instanceof Error ? err.message : 'Gagal memuat workspace.');
+                  } finally {
+                    setLoadingWorkspace(false);
+                  }
+                }}
+                className="px-3 py-1.5 text-xs font-medium text-red-800 bg-white border border-red-300 rounded-md hover:bg-red-100 whitespace-nowrap shrink-0 self-start sm:self-auto"
+              >
+                Coba Lagi
+              </button>
+            </div>
+          )}
           {loadingWorkspace ? (
             <div className="space-y-4">
               <div className="h-8 w-64 bg-slate-200 rounded animate-pulse" />

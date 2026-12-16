@@ -320,6 +320,7 @@ export async function runManualCollectionLoop(params: {
   interface WaveFetchOutcome {
     source: SourceEntry;
     rawItems: RawScrapedItem[];
+    filteredOutCount: number;
     nextCursor: string;
     exhausted: boolean;
     elapsedMs: number;
@@ -420,6 +421,7 @@ export async function runManualCollectionLoop(params: {
             items?: RawScrapedItem[];
             nextCursor?: string;
             exhausted?: boolean;
+            filteredOutCount?: number;
             elapsedMs?: number;
             sourceError?: { message: string; statusCode: number };
           };
@@ -431,6 +433,7 @@ export async function runManualCollectionLoop(params: {
             return {
               source: src,
               rawItems: [],
+              filteredOutCount: 0,
               nextCursor: 'error',
               exhausted: true,
               elapsedMs,
@@ -442,6 +445,7 @@ export async function runManualCollectionLoop(params: {
           return {
             source: src,
             rawItems,
+            filteredOutCount: Number(data.filteredOutCount || 0),
             nextCursor: data.nextCursor || '',
             exhausted: data.exhausted === true || (rawItems.length === 0 && data.exhausted !== false),
             elapsedMs,
@@ -455,6 +459,7 @@ export async function runManualCollectionLoop(params: {
           return {
             source: src,
             rawItems: [],
+            filteredOutCount: 0,
             nextCursor: 'error',
             exhausted: true,
             elapsedMs,
@@ -622,15 +627,17 @@ export async function runManualCollectionLoop(params: {
         found: outcome.rawItems.length,
         saved: summary.saved,
         duplicate: summary.duplicate,
+        filtered: outcome.filteredOutCount,
         error: 0,
         lastCursor: outcome.nextCursor || src.lastCursor,
       });
       src.foundCount += outcome.rawItems.length;
       src.savedCount += summary.saved;
       src.duplicateCount += summary.duplicate;
+      src.filteredCount = (src.filteredCount || 0) + outcome.filteredOutCount;
       src.lastCursor = outcome.nextCursor || src.lastCursor;
 
-      const batchMessage = `Batch #${batchNum} [${src.name} - ${src.category} | ${outcome.elapsedMs} ms]: ditemukan ${outcome.rawItems.length}, baru ${summary.saved}, duplikat ${summary.duplicate}, tidak valid ${invalidCount}.`;
+      const batchMessage = `Batch #${batchNum} [${src.name} - ${src.category} | ${outcome.elapsedMs} ms]: ditemukan ${outcome.rawItems.length}, baru ${summary.saved}, duplikat ${summary.duplicate}, difilter ${outcome.filteredOutCount}, tidak valid ${invalidCount}.`;
       const updated = await saveBatchAndUpdateCheckpoint(uid, currentJob, currentCp, {
         batchNumber: batchNum,
         sourceId: src.id,
@@ -641,6 +648,7 @@ export async function runManualCollectionLoop(params: {
         journalSaved: summary.journalSaved,
         newsSaved: summary.newsSaved,
         duplicateCount: summary.duplicate,
+        filteredCount: outcome.filteredOutCount,
         invalidCount,
         errorCount: 0,
         status: 'COMPLETED',
