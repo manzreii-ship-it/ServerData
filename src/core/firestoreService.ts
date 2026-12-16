@@ -1,0 +1,807 @@
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getCountFromServer,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  startAfter,
+  updateDoc,
+  where,
+  writeBatch,
+  type QueryConstraint,
+  type QueryDocumentSnapshot,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../firebase.ts';
+import { computeTitleSimilarity, sha256Hex, type ValidatedRecordPayload } from './dedupUtils.ts';
+import type {
+  CollectedRecord,
+  CollectionCheckpoint,
+  CollectionJob,
+  CollectorSettings,
+  DataCategory,
+  DuplicateLog,
+  MatchLayerType,
+  ScrapingError,
+  SearchHistoryEntry,
+  SourceEntry,
+  SourceType,
+} from './types.ts';
+
+export const DEFAULT_SOURCES: Array<{
+  id: string;
+  name: string;
+  category: DataCategory;
+  sourceType: SourceType;
+  url: string;
+}> = [
+  { id: 'src_crossref', name: 'Crossref Scientific Works', category: 'JOURNAL', sourceType: 'API', url: 'https://api.crossref.org/works' },
+  { id: 'src_openalex', name: 'OpenAlex Research Works', category: 'JOURNAL', sourceType: 'API', url: 'https://api.openalex.org/works' },
+  { id: 'src_doaj', name: 'DOAJ Open Access Journals', category: 'JOURNAL', sourceType: 'API', url: 'https://doaj.org/api/search/articles' },
+  { id: 'src_semantic', name: 'Semantic Scholar Papers', category: 'JOURNAL', sourceType: 'API', url: 'https://api.semanticscholar.org/graph/v1/paper/search' },
+  { id: 'src_arxiv_cs', name: 'arXiv Computer Science RSS', category: 'JOURNAL', sourceType: 'RSS', url: 'https://rss.arxiv.org/rss/cs' },
+  { id: 'src_antara', name: 'Antara News Terkini', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/terkini.xml' },
+  { id: 'src_tempo', name: 'Tempo Nasional RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://rss.tempo.co/nasional' },
+  { id: 'src_republika', name: 'Republika Online RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.republika.co.id/rss' },
+  { id: 'src_bbc', name: 'BBC World News RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://feeds.bbci.co.uk/news/world/rss.xml' },
+  { id: 'src_aljazeera', name: 'Al Jazeera English RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.aljazeera.com/xml/rss/all.xml' },
+  { id: 'src_guardian', name: 'The Guardian World RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.theguardian.com/world/rss' },
+  { id: 'src_gdelt', name: 'GDELT Global News API', category: 'NEWS', sourceType: 'API', url: 'https://api.gdeltproject.org/api/v2/doc/doc' },
+  { id: 'src_devto', name: 'Dev.to Public Articles API', category: 'ARTICLE', sourceType: 'API', url: 'https://dev.to/api/articles' },
+  { id: 'src_wikipedia', name: 'Wikipedia OpenSearch API', category: 'ARTICLE', sourceType: 'API', url: 'https://en.wikipedia.org/w/api.php' },
+  { id: 'src_hn', name: 'Hacker News Algolia API', category: 'ARTICLE', sourceType: 'API', url: 'https://hn.algolia.com/api/v1/search' },
+  { id: 'src_conversation', name: 'The Conversation Global RSS', category: 'ARTICLE', sourceType: 'RSS', url: 'https://theconversation.com/global/articles.atom' },
+];
+
+export async function ensureUserWorkspace(uid: string, displayName: string): Promise<void> {
+  const userPath = `users/${uid}`;
+  try {
+    const userRef = doc(db, 'users', uid);
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) {
+      await setDoc(userRef, {
+        uid,
+        displayName: (displayName || 'Collector').slice(0, 120),
+        role: 'collector',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const sourcesCol = collection(db, 'users', uid, 'sources');
+    const existingSources = await getDocs(query(sourcesCol, where('ownerId', '==', uid), limit(1)));
+    if (existingSources.empty) {
+      const batch = writeBatch(db);
+      for (const s of DEFAULT_SOURCES) {
+        batch.set(doc(db, 'users', uid, 'sources', s.id), {
+          ownerId: uid,
+          name: s.name,
+          category: s.category,
+          sourceType: s.sourceType,
+          url: s.url,
+          isActive: true,
+          foundCount: 0,
+          savedCount: 0,
+          duplicateCount: 0,
+          errorCount: 0,
+          lastCursor: '',
+          lastError: '',
+          lastCheckedAt: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+
+    const settingsRef = doc(db, 'users', uid, 'settings', 'collector');
+    const settingsSnap = await getDoc(settingsRef);
+    if (!settingsSnap.exists()) {
+      await setDoc(settingsRef, {
+        ownerId: uid,
+        defaultTarget: 1000,
+        defaultBatchSize: 25,
+        rateLimitMs: 1000,
+        similarityThreshold: 0.64,
+        respectRobotsTxt: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, userPath);
+  }
+}
+
+export async function fetchDashboardMetrics(uid: string): Promise<{
+  totalSaved: number;
+  totalArticles: number;
+  totalJournals: number;
+  totalNews: number;
+  totalDuplicates: number;
+  activeSources: number;
+  errorSources: number;
+}> {
+  const basePath = `users/${uid}/collected_data`;
+  try {
+    const col = collection(db, 'users', uid, 'collected_data');
+    const [allAgg, artAgg, jourAgg, newsAgg, dupAgg, sourcesSnap] = await Promise.all([
+      getCountFromServer(query(col, where('ownerId', '==', uid))),
+      getCountFromServer(query(col, where('ownerId', '==', uid), where('category', '==', 'ARTICLE'))),
+      getCountFromServer(query(col, where('ownerId', '==', uid), where('category', '==', 'JOURNAL'))),
+      getCountFromServer(query(col, where('ownerId', '==', uid), where('category', '==', 'NEWS'))),
+      getCountFromServer(query(collection(db, 'users', uid, 'duplicate_logs'), where('ownerId', '==', uid))),
+      getDocs(query(collection(db, 'users', uid, 'sources'), where('ownerId', '==', uid), limit(100))),
+    ]);
+
+    let activeSources = 0;
+    let errorSources = 0;
+    sourcesSnap.forEach((d) => {
+      const data = d.data();
+      if (data.isActive) activeSources++;
+      if ((data.errorCount || 0) > 0) errorSources++;
+    });
+
+    return {
+      totalSaved: allAgg.data().count,
+      totalArticles: artAgg.data().count,
+      totalJournals: jourAgg.data().count,
+      totalNews: newsAgg.data().count,
+      totalDuplicates: dupAgg.data().count,
+      activeSources,
+      errorSources,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, basePath);
+  }
+}
+
+export async function listSources(uid: string): Promise<SourceEntry[]> {
+  const path = `users/${uid}/sources`;
+  try {
+    const snap = await getDocs(query(collection(db, 'users', uid, 'sources'), where('ownerId', '==', uid), limit(100)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SourceEntry, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function saveNewSource(
+  uid: string,
+  input: { name: string; category: DataCategory; sourceType: SourceType; url: string },
+): Promise<void> {
+  const slug = (await sha256Hex(input.url)).slice(0, 16);
+  const id = `src_${slug}`;
+  const path = `users/${uid}/sources/${id}`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'sources', id), {
+      ownerId: uid,
+      name: input.name.slice(0, 200),
+      category: input.category,
+      sourceType: input.sourceType,
+      url: input.url.slice(0, 2000),
+      isActive: true,
+      foundCount: 0,
+      savedCount: 0,
+      duplicateCount: 0,
+      errorCount: 0,
+      lastCursor: '',
+      lastError: '',
+      lastCheckedAt: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function toggleSourceActive(uid: string, sourceId: string, nextActive: boolean): Promise<void> {
+  const path = `users/${uid}/sources/${sourceId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'sources', sourceId), {
+      isActive: nextActive,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateSourceStats(
+  uid: string,
+  source: SourceEntry,
+  deltas: {
+    found: number;
+    saved: number;
+    duplicate: number;
+    error: number;
+    lastCursor?: string;
+    lastError?: string;
+  },
+): Promise<void> {
+  const path = `users/${uid}/sources/${source.id}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'sources', source.id), {
+      foundCount: source.foundCount + deltas.found,
+      savedCount: source.savedCount + deltas.saved,
+      duplicateCount: source.duplicateCount + deltas.duplicate,
+      errorCount: source.errorCount + deltas.error,
+      lastCursor: (deltas.lastCursor ?? source.lastCursor).slice(0, 500),
+      lastError: (deltas.lastError ?? source.lastError).slice(0, 1000),
+      lastCheckedAt: new Date().toISOString(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function getSettings(uid: string): Promise<CollectorSettings> {
+  const path = `users/${uid}/settings/collector`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'settings', 'collector'));
+    if (snap.exists()) {
+      return snap.data() as CollectorSettings;
+    }
+    return {
+      ownerId: uid,
+      defaultTarget: 1000,
+      defaultBatchSize: 25,
+      rateLimitMs: 1000,
+      similarityThreshold: 0.64,
+      respectRobotsTxt: true,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function updateSettings(
+  uid: string,
+  settings: Pick<CollectorSettings, 'defaultTarget' | 'defaultBatchSize' | 'rateLimitMs' | 'similarityThreshold' | 'respectRobotsTxt'>,
+): Promise<void> {
+  const path = `users/${uid}/settings/collector`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'settings', 'collector'), {
+      ...settings,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function listRecentTitlesForSimilarity(uid: string): Promise<Array<{ id: string; title: string; publishedAt: string }>> {
+  const path = `users/${uid}/collected_data`;
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'users', uid, 'collected_data'),
+        where('ownerId', '==', uid),
+        orderBy('collectedAt', 'desc'),
+        limit(120),
+      ),
+    );
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        title: String(data.title || ''),
+        publishedAt: String(data.publishedAt || ''),
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+async function buildDedupKeyEntries(payload: ValidatedRecordPayload): Promise<Array<{ id: string; keyType: MatchLayerType; keyValue: string }>> {
+  const candidates: Array<{ keyType: MatchLayerType; keyValue: string }> = [];
+  if (payload.doi) candidates.push({ keyType: 'DOI', keyValue: payload.doi });
+  if (payload.originalUrl) candidates.push({ keyType: 'ORIGINAL_URL', keyValue: payload.originalUrl });
+  if (payload.canonicalUrl) candidates.push({ keyType: 'CANONICAL_URL', keyValue: payload.canonicalUrl });
+  if (payload.normalizedUrl) candidates.push({ keyType: 'NORMALIZED_URL', keyValue: payload.normalizedUrl });
+  if (payload.guid) candidates.push({ keyType: 'GUID', keyValue: payload.guid });
+  if (payload.titleDateKey) candidates.push({ keyType: 'TITLE_DATE', keyValue: payload.titleDateKey });
+  if (payload.contentHash) candidates.push({ keyType: 'CONTENT_HASH', keyValue: payload.contentHash });
+
+  const results: Array<{ id: string; keyType: MatchLayerType; keyValue: string }> = [];
+  for (const c of candidates) {
+    const hash = await sha256Hex(`${c.keyType}:${c.keyValue}`);
+    results.push({
+      id: `${c.keyType}_${hash.slice(0, 24)}`,
+      keyType: c.keyType,
+      keyValue: c.keyValue.slice(0, 1000),
+    });
+  }
+  return results;
+}
+
+export async function checkAndPersistRecord(
+  uid: string,
+  jobId: string,
+  payload: ValidatedRecordPayload,
+  sessionCache: {
+    seenKeys: Set<string>;
+    recentTitles: Array<{ id: string; title: string; publishedAt: string }>;
+  },
+  similarityThreshold: number,
+): Promise<{ status: 'SAVED'; recordId: string } | { status: 'DUPLICATE'; matchType: MatchLayerType; matchedRecordId: string; similarityScore: number }> {
+  const keyEntries = await buildDedupKeyEntries(payload);
+
+  // 1. Session memory check
+  for (const k of keyEntries) {
+    if (sessionCache.seenKeys.has(k.id)) {
+      return { status: 'DUPLICATE', matchType: k.keyType, matchedRecordId: '', similarityScore: 1 };
+    }
+  }
+
+  // 2. Persistent Firestore dedup_keys check (survives browser/server restart)
+  for (const k of keyEntries) {
+    const keyRef = doc(db, 'users', uid, 'dedup_keys', k.id);
+    const snap = await getDoc(keyRef);
+    if (snap.exists()) {
+      sessionCache.seenKeys.add(k.id);
+      const data = snap.data();
+      return {
+        status: 'DUPLICATE',
+        matchType: k.keyType,
+        matchedRecordId: String(data.recordId || ''),
+        similarityScore: 1,
+      };
+    }
+  }
+
+  // 3. Fuzzy Title Similarity check (detects cross-media paraphrased clones)
+  for (const cand of sessionCache.recentTitles) {
+    if (payload.publishedAt && cand.publishedAt && payload.publishedAt.slice(0, 7) !== cand.publishedAt.slice(0, 7)) {
+      continue;
+    }
+    const sim = computeTitleSimilarity(payload.title, cand.title);
+    if (sim >= similarityThreshold) {
+      return {
+        status: 'DUPLICATE',
+        matchType: 'TITLE_SIMILARITY',
+        matchedRecordId: cand.id,
+        similarityScore: sim,
+      };
+    }
+  }
+
+  // 4. Deterministic recordId check so existing records are NEVER overwritten
+  const recordId = `rec_${payload.contentHash.slice(0, 24)}`;
+  const recRef = doc(db, 'users', uid, 'collected_data', recordId);
+  const existingRec = await getDoc(recRef);
+  if (existingRec.exists()) {
+    return {
+      status: 'DUPLICATE',
+      matchType: 'CONTENT_HASH',
+      matchedRecordId: recordId,
+      similarityScore: 1,
+    };
+  }
+
+  // 5. Atomic Firestore batch commit for new record + dedup keys
+  const batch = writeBatch(db);
+  batch.set(recRef, {
+    ownerId: uid,
+    jobId,
+    ...payload,
+    collectedAt: serverTimestamp(),
+  });
+  for (const k of keyEntries) {
+    batch.set(doc(db, 'users', uid, 'dedup_keys', k.id), {
+      ownerId: uid,
+      keyType: k.keyType,
+      keyValue: k.keyValue,
+      recordId,
+      title: payload.title.slice(0, 500),
+      createdAt: serverTimestamp(),
+    });
+  }
+  await batch.commit();
+
+  for (const k of keyEntries) sessionCache.seenKeys.add(k.id);
+  sessionCache.recentTitles.unshift({ id: recordId, title: payload.title, publishedAt: payload.publishedAt });
+  if (sessionCache.recentTitles.length > 250) sessionCache.recentTitles.pop();
+
+  return { status: 'SAVED', recordId };
+}
+
+export async function logDuplicate(uid: string, entry: Omit<DuplicateLog, 'ownerId' | 'createdAt' | 'id'>): Promise<void> {
+  const path = `users/${uid}/duplicate_logs`;
+  try {
+    await addDoc(collection(db, 'users', uid, 'duplicate_logs'), {
+      ownerId: uid,
+      ...entry,
+      title: entry.title.slice(0, 500),
+      originalUrl: entry.originalUrl.slice(0, 2000),
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function logScrapingError(uid: string, entry: Omit<ScrapingError, 'ownerId' | 'createdAt' | 'id'>): Promise<void> {
+  const path = `users/${uid}/scraping_errors`;
+  try {
+    await addDoc(collection(db, 'users', uid, 'scraping_errors'), {
+      ownerId: uid,
+      ...entry,
+      url: entry.url.slice(0, 2000),
+      errorMessage: entry.errorMessage.slice(0, 2000),
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function createCollectionJob(
+  uid: string,
+  params: { targetCount: number; batchSize: number; keywords: string[]; categories: DataCategory[] },
+): Promise<{ job: CollectionJob; checkpoint: CollectionCheckpoint }> {
+  const jobId = `job_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const cpId = `cp_${jobId}`;
+  const path = `users/${uid}/collection_jobs/${jobId}`;
+  try {
+    const batch = writeBatch(db);
+    const jobPayload = {
+      ownerId: uid,
+      targetCount: params.targetCount,
+      batchSize: params.batchSize,
+      keywords: params.keywords.slice(0, 25),
+      categories: params.categories.slice(0, 3),
+      status: 'RUNNING' as const,
+      foundCount: 0,
+      savedCount: 0,
+      articleCount: 0,
+      journalCount: 0,
+      newsCount: 0,
+      duplicateCount: 0,
+      invalidCount: 0,
+      errorCount: 0,
+      activeSourceName: '',
+      lastMessage: 'Memulai pengambilan manual...',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    const cpPayload = {
+      ownerId: uid,
+      jobId,
+      lastBatchNumber: 0,
+      savedTotal: 0,
+      articleTotal: 0,
+      journalTotal: 0,
+      newsTotal: 0,
+      duplicateTotal: 0,
+      invalidTotal: 0,
+      errorTotal: 0,
+      lastSourceIndex: 0,
+      checkedKeywords: params.keywords.slice(0, 100),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    batch.set(doc(db, 'users', uid, 'collection_jobs', jobId), jobPayload);
+    batch.set(doc(db, 'users', uid, 'collection_checkpoints', cpId), cpPayload);
+    await batch.commit();
+
+    return {
+      job: { id: jobId, ...jobPayload },
+      checkpoint: { id: cpId, ...cpPayload },
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function saveBatchAndUpdateCheckpoint(
+  uid: string,
+  job: CollectionJob,
+  checkpoint: CollectionCheckpoint,
+  batchStats: {
+    batchNumber: number;
+    sourceId: string;
+    sourceName: string;
+    foundCount: number;
+    savedCount: number;
+    articleSaved: number;
+    journalSaved: number;
+    newsSaved: number;
+    duplicateCount: number;
+    invalidCount: number;
+    errorCount: number;
+    status: 'COMPLETED' | 'FAILED' | 'PARTIAL';
+    nextSourceIndex: number;
+    lastMessage: string;
+  },
+): Promise<{ job: CollectionJob; checkpoint: CollectionCheckpoint }> {
+  const batchId = `${job.id}_b${batchStats.batchNumber}`;
+  const path = `users/${uid}/collection_checkpoints/${checkpoint.id}`;
+  try {
+    const nextJob: CollectionJob = {
+      ...job,
+      foundCount: job.foundCount + batchStats.foundCount,
+      savedCount: job.savedCount + batchStats.savedCount,
+      articleCount: job.articleCount + batchStats.articleSaved,
+      journalCount: job.journalCount + batchStats.journalSaved,
+      newsCount: job.newsCount + batchStats.newsSaved,
+      duplicateCount: job.duplicateCount + batchStats.duplicateCount,
+      invalidCount: job.invalidCount + batchStats.invalidCount,
+      errorCount: job.errorCount + batchStats.errorCount,
+      activeSourceName: batchStats.sourceName,
+      lastMessage: batchStats.lastMessage,
+    };
+
+    const nextCp: CollectionCheckpoint = {
+      ...checkpoint,
+      lastBatchNumber: batchStats.batchNumber,
+      savedTotal: checkpoint.savedTotal + batchStats.savedCount,
+      articleTotal: checkpoint.articleTotal + batchStats.articleSaved,
+      journalTotal: checkpoint.journalTotal + batchStats.journalSaved,
+      newsTotal: checkpoint.newsTotal + batchStats.newsSaved,
+      duplicateTotal: checkpoint.duplicateTotal + batchStats.duplicateCount,
+      invalidTotal: checkpoint.invalidTotal + batchStats.invalidCount,
+      errorTotal: checkpoint.errorTotal + batchStats.errorCount,
+      lastSourceIndex: batchStats.nextSourceIndex,
+    };
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'users', uid, 'collection_batches', batchId), {
+      ownerId: uid,
+      jobId: job.id,
+      batchNumber: batchStats.batchNumber,
+      sourceId: batchStats.sourceId,
+      sourceName: batchStats.sourceName,
+      foundCount: batchStats.foundCount,
+      savedCount: batchStats.savedCount,
+      duplicateCount: batchStats.duplicateCount,
+      invalidCount: batchStats.invalidCount,
+      errorCount: batchStats.errorCount,
+      status: batchStats.status,
+      createdAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'users', uid, 'collection_jobs', job.id), {
+      foundCount: nextJob.foundCount,
+      savedCount: nextJob.savedCount,
+      articleCount: nextJob.articleCount,
+      journalCount: nextJob.journalCount,
+      newsCount: nextJob.newsCount,
+      duplicateCount: nextJob.duplicateCount,
+      invalidCount: nextJob.invalidCount,
+      errorCount: nextJob.errorCount,
+      activeSourceName: nextJob.activeSourceName,
+      lastMessage: nextJob.lastMessage,
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'users', uid, 'collection_checkpoints', checkpoint.id), {
+      lastBatchNumber: nextCp.lastBatchNumber,
+      savedTotal: nextCp.savedTotal,
+      articleTotal: nextCp.articleTotal,
+      journalTotal: nextCp.journalTotal,
+      newsTotal: nextCp.newsTotal,
+      duplicateTotal: nextCp.duplicateTotal,
+      invalidTotal: nextCp.invalidTotal,
+      errorTotal: nextCp.errorTotal,
+      lastSourceIndex: nextCp.lastSourceIndex,
+      checkedKeywords: nextCp.checkedKeywords,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+
+    return { job: nextJob, checkpoint: nextCp };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function updateJobStatus(
+  uid: string,
+  jobId: string,
+  status: CollectionJob['status'],
+  lastMessage: string,
+): Promise<void> {
+  const path = `users/${uid}/collection_jobs/${jobId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'collection_jobs', jobId), {
+      status,
+      lastMessage: lastMessage.slice(0, 1000),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function listJobs(uid: string): Promise<CollectionJob[]> {
+  const path = `users/${uid}/collection_jobs`;
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'users', uid, 'collection_jobs'),
+        where('ownerId', '==', uid),
+        orderBy('createdAt', 'desc'),
+        limit(30),
+      ),
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CollectionJob, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function getCheckpointForJob(uid: string, jobId: string): Promise<CollectionCheckpoint | null> {
+  const cpId = `cp_${jobId}`;
+  const path = `users/${uid}/collection_checkpoints/${cpId}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'collection_checkpoints', cpId));
+    if (!snap.exists()) return null;
+    return { id: snap.id, ...(snap.data() as Omit<CollectionCheckpoint, 'id'>) };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function recordSearchHistory(
+  uid: string,
+  baseKeyword: string,
+  expandedKeywords: string[],
+  foundDelta: number,
+  savedDelta: number,
+): Promise<void> {
+  const clean = baseKeyword.trim().toLowerCase();
+  if (!clean) return;
+  const hash = await sha256Hex(clean);
+  const id = `kw_${hash.slice(0, 24)}`;
+  const path = `users/${uid}/search_history/${id}`;
+  try {
+    const ref = doc(db, 'users', uid, 'search_history', id);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        ownerId: uid,
+        baseKeyword: clean.slice(0, 200),
+        expandedKeywords: expandedKeywords.slice(0, 40),
+        totalFound: foundDelta,
+        totalSaved: savedDelta,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const prev = snap.data();
+      await updateDoc(ref, {
+        expandedKeywords: expandedKeywords.slice(0, 40),
+        totalFound: Number(prev.totalFound || 0) + foundDelta,
+        totalSaved: Number(prev.totalSaved || 0) + savedDelta,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function listSearchHistory(uid: string): Promise<SearchHistoryEntry[]> {
+  const path = `users/${uid}/search_history`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'search_history'), where('ownerId', '==', uid), orderBy('updatedAt', 'desc'), limit(50)),
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SearchHistoryEntry, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function listDuplicateLogs(uid: string): Promise<DuplicateLog[]> {
+  const path = `users/${uid}/duplicate_logs`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'duplicate_logs'), where('ownerId', '==', uid), orderBy('createdAt', 'desc'), limit(80)),
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DuplicateLog, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function listScrapingErrors(uid: string): Promise<ScrapingError[]> {
+  const path = `users/${uid}/scraping_errors`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'scraping_errors'), where('ownerId', '==', uid), orderBy('createdAt', 'desc'), limit(100)),
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ScrapingError, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function deleteErrorLog(uid: string, errorId: string): Promise<void> {
+  const path = `users/${uid}/scraping_errors/${errorId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'scraping_errors', errorId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export interface PaginatedRecordsResult {
+  rows: CollectedRecord[];
+  lastDoc: QueryDocumentSnapshot | null;
+  hasMore: boolean;
+}
+
+export async function fetchCollectedDataPage(
+  uid: string,
+  filters: {
+    category: string;
+    sourceName: string;
+    language: string;
+  },
+  pageSize: number,
+  cursorDoc: QueryDocumentSnapshot | null = null,
+): Promise<PaginatedRecordsResult> {
+  const path = `users/${uid}/collected_data`;
+  try {
+    const constraints: QueryConstraint[] = [where('ownerId', '==', uid)];
+    if (filters.category && filters.category !== 'ALL') {
+      constraints.push(where('category', '==', filters.category));
+    }
+    if (filters.sourceName && filters.sourceName !== 'ALL') {
+      constraints.push(where('sourceName', '==', filters.sourceName));
+    }
+    if (filters.language && filters.language !== 'ALL') {
+      constraints.push(where('language', '==', filters.language));
+    }
+    constraints.push(orderBy('collectedAt', 'desc'));
+    if (cursorDoc) {
+      constraints.push(startAfter(cursorDoc));
+    }
+    constraints.push(limit(pageSize + 1));
+
+    const snap = await getDocs(query(collection(db, 'users', uid, 'collected_data'), ...constraints));
+    const hasMore = snap.docs.length > pageSize;
+    const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const rows = docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CollectedRecord, 'id'>) }));
+    const lastDoc = docs.length > 0 ? docs[docs.length - 1] : null;
+    return { rows, lastDoc, hasMore };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function* streamCollectedDataInChunks(
+  uid: string,
+  filters: { category: string; sourceName: string; dateFrom: string; dateTo: string },
+  chunkSize = 200,
+): AsyncGenerator<CollectedRecord[], void, unknown> {
+  let cursor: QueryDocumentSnapshot | null = null;
+  while (true) {
+    const page = await fetchCollectedDataPage(
+      uid,
+      { category: filters.category, sourceName: filters.sourceName, language: 'ALL' },
+      chunkSize,
+      cursor,
+    );
+    if (page.rows.length === 0) break;
+    const filtered = page.rows.filter((r) => {
+      if (filters.dateFrom && r.publishedAt && r.publishedAt < filters.dateFrom) return false;
+      if (filters.dateTo && r.publishedAt && r.publishedAt > filters.dateTo) return false;
+      return true;
+    });
+    if (filtered.length > 0) {
+      yield filtered;
+    }
+    if (!page.hasMore || !page.lastDoc) break;
+    cursor = page.lastDoc;
+  }
+}

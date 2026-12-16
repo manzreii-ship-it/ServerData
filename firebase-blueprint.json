@@ -1,0 +1,372 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated collector workspace owner profile without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["collector", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "CollectedRecord": {
+      "title": "CollectedRecord",
+      "description": "Validated, deduplicated article, scientific journal, or news record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 500 },
+        "description": { "type": "string", "maxLength": 4000 },
+        "content": { "type": "string", "maxLength": 20000 },
+        "category": { "type": "string", "enum": ["ARTICLE", "JOURNAL", "NEWS"] },
+        "sourceName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "originalUrl": { "type": "string", "maxLength": 2000 },
+        "canonicalUrl": { "type": "string", "maxLength": 2000 },
+        "normalizedUrl": { "type": "string", "maxLength": 2000 },
+        "doi": { "type": "string", "maxLength": 256 },
+        "guid": { "type": "string", "maxLength": 500 },
+        "author": { "type": "string", "maxLength": 300 },
+        "publishedAt": { "type": "string", "maxLength": 64 },
+        "collectedAt": { "type": "string", "format": "date-time" },
+        "language": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "keywords": { "type": "array" },
+        "contentHash": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "titleDateKey": { "type": "string", "minLength": 1, "maxLength": 512 }
+      },
+      "required": [
+        "ownerId",
+        "jobId",
+        "title",
+        "description",
+        "content",
+        "category",
+        "sourceName",
+        "originalUrl",
+        "canonicalUrl",
+        "normalizedUrl",
+        "doi",
+        "guid",
+        "author",
+        "publishedAt",
+        "collectedAt",
+        "language",
+        "keywords",
+        "contentHash",
+        "titleDateKey"
+      ]
+    },
+    "DedupKey": {
+      "title": "DedupKey",
+      "description": "Deterministic hash index for multi-layer deduplication across restarts.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "keyType": {
+          "type": "string",
+          "enum": ["DOI", "ORIGINAL_URL", "CANONICAL_URL", "GUID", "NORMALIZED_URL", "TITLE_DATE", "CONTENT_HASH"]
+        },
+        "keyValue": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "keyType", "keyValue", "recordId", "title", "createdAt"]
+    },
+    "SourceEntry": {
+      "title": "SourceEntry",
+      "description": "Configured public article, journal, or news source for rotation.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "enum": ["ARTICLE", "JOURNAL", "NEWS"] },
+        "sourceType": { "type": "string", "enum": ["API", "RSS", "SITEMAP", "ARCHIVE"] },
+        "url": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "isActive": { "type": "boolean" },
+        "foundCount": { "type": "integer" },
+        "savedCount": { "type": "integer" },
+        "duplicateCount": { "type": "integer" },
+        "errorCount": { "type": "integer" },
+        "lastCursor": { "type": "string", "maxLength": 500 },
+        "lastError": { "type": "string", "maxLength": 1000 },
+        "lastCheckedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "category",
+        "sourceType",
+        "url",
+        "isActive",
+        "foundCount",
+        "savedCount",
+        "duplicateCount",
+        "errorCount",
+        "lastCursor",
+        "lastError",
+        "lastCheckedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CollectionJob": {
+      "title": "CollectionJob",
+      "description": "Manual collection run with dynamic target, batch progress, and status.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetCount": { "type": "integer" },
+        "batchSize": { "type": "integer" },
+        "keywords": { "type": "array" },
+        "categories": { "type": "array" },
+        "status": {
+          "type": "string",
+          "enum": ["IDLE", "RUNNING", "PAUSED", "STOPPED", "COMPLETED", "FAILED"]
+        },
+        "foundCount": { "type": "integer" },
+        "savedCount": { "type": "integer" },
+        "articleCount": { "type": "integer" },
+        "journalCount": { "type": "integer" },
+        "newsCount": { "type": "integer" },
+        "duplicateCount": { "type": "integer" },
+        "invalidCount": { "type": "integer" },
+        "errorCount": { "type": "integer" },
+        "activeSourceName": { "type": "string", "maxLength": 200 },
+        "lastMessage": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "targetCount",
+        "batchSize",
+        "keywords",
+        "categories",
+        "status",
+        "foundCount",
+        "savedCount",
+        "articleCount",
+        "journalCount",
+        "newsCount",
+        "duplicateCount",
+        "invalidCount",
+        "errorCount",
+        "activeSourceName",
+        "lastMessage",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CollectionBatch": {
+      "title": "CollectionBatch",
+      "description": "Individual batch execution record for a collection job.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "batchNumber": { "type": "integer" },
+        "sourceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sourceName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "foundCount": { "type": "integer" },
+        "savedCount": { "type": "integer" },
+        "duplicateCount": { "type": "integer" },
+        "invalidCount": { "type": "integer" },
+        "errorCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["COMPLETED", "FAILED", "PARTIAL"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "jobId",
+        "batchNumber",
+        "sourceId",
+        "sourceName",
+        "foundCount",
+        "savedCount",
+        "duplicateCount",
+        "invalidCount",
+        "errorCount",
+        "status",
+        "createdAt"
+      ]
+    },
+    "CollectionCheckpoint": {
+      "title": "CollectionCheckpoint",
+      "description": "Persistent resume checkpoint stored across sessions and restarts.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "lastBatchNumber": { "type": "integer" },
+        "savedTotal": { "type": "integer" },
+        "articleTotal": { "type": "integer" },
+        "journalTotal": { "type": "integer" },
+        "newsTotal": { "type": "integer" },
+        "duplicateTotal": { "type": "integer" },
+        "invalidTotal": { "type": "integer" },
+        "errorTotal": { "type": "integer" },
+        "lastSourceIndex": { "type": "integer" },
+        "checkedKeywords": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "jobId",
+        "lastBatchNumber",
+        "savedTotal",
+        "articleTotal",
+        "journalTotal",
+        "newsTotal",
+        "duplicateTotal",
+        "invalidTotal",
+        "errorTotal",
+        "lastSourceIndex",
+        "checkedKeywords",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DuplicateLog": {
+      "title": "DuplicateLog",
+      "description": "Audit log of rejected duplicate/clone items with match layer.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "sourceName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "enum": ["ARTICLE", "JOURNAL", "NEWS"] },
+        "matchType": {
+          "type": "string",
+          "enum": ["DOI", "ORIGINAL_URL", "CANONICAL_URL", "GUID", "NORMALIZED_URL", "TITLE_DATE", "TITLE_SIMILARITY", "CONTENT_HASH"]
+        },
+        "matchedRecordId": { "type": "string", "maxLength": 128 },
+        "similarityScore": { "type": "number" },
+        "originalUrl": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "jobId",
+        "title",
+        "sourceName",
+        "category",
+        "matchType",
+        "matchedRecordId",
+        "similarityScore",
+        "originalUrl",
+        "createdAt"
+      ]
+    },
+    "ScrapingError": {
+      "title": "ScrapingError",
+      "description": "Honest scraping failure log when a source fails or rate-limits.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "jobId": { "type": "string", "maxLength": 128 },
+        "sourceId": { "type": "string", "maxLength": 128 },
+        "sourceName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "url": { "type": "string", "maxLength": 2000 },
+        "errorMessage": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "statusCode": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "jobId", "sourceId", "sourceName", "url", "errorMessage", "statusCode", "createdAt"]
+    },
+    "SearchHistory": {
+      "title": "SearchHistory",
+      "description": "Tracks searched base keywords and bilingual synonym expansions.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "baseKeyword": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "expandedKeywords": { "type": "array" },
+        "totalFound": { "type": "integer" },
+        "totalSaved": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "baseKeyword", "expandedKeywords", "totalFound", "totalSaved", "createdAt", "updatedAt"]
+    },
+    "CollectorSettings": {
+      "title": "CollectorSettings",
+      "description": "User configuration for default targets, batch sizes, rate limits, and similarity thresholds.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "defaultTarget": { "type": "integer" },
+        "defaultBatchSize": { "type": "integer" },
+        "rateLimitMs": { "type": "integer" },
+        "similarityThreshold": { "type": "number" },
+        "respectRobotsTxt": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "defaultTarget",
+        "defaultBatchSize",
+        "rateLimitMs",
+        "similarityThreshold",
+        "respectRobotsTxt",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Workspace owner profile."
+    },
+    "/users/{userId}/collected_data/{recordId}": {
+      "schema": { "$ref": "#/entities/CollectedRecord" },
+      "description": "Collected articles, journals, and news items."
+    },
+    "/users/{userId}/dedup_keys/{keyId}": {
+      "schema": { "$ref": "#/entities/DedupKey" },
+      "description": "Multi-layer deduplication index keys."
+    },
+    "/users/{userId}/sources/{sourceId}": {
+      "schema": { "$ref": "#/entities/SourceEntry" },
+      "description": "Source Manager configuration and metrics."
+    },
+    "/users/{userId}/collection_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/CollectionJob" },
+      "description": "Manual collection runs."
+    },
+    "/users/{userId}/collection_batches/{batchId}": {
+      "schema": { "$ref": "#/entities/CollectionBatch" },
+      "description": "Batch execution logs."
+    },
+    "/users/{userId}/collection_checkpoints/{checkpointId}": {
+      "schema": { "$ref": "#/entities/CollectionCheckpoint" },
+      "description": "Permanent resume checkpoints."
+    },
+    "/users/{userId}/duplicate_logs/{logId}": {
+      "schema": { "$ref": "#/entities/DuplicateLog" },
+      "description": "Duplicate/clone rejection log."
+    },
+    "/users/{userId}/scraping_errors/{errorId}": {
+      "schema": { "$ref": "#/entities/ScrapingError" },
+      "description": "Scraping error history."
+    },
+    "/users/{userId}/search_history/{historyId}": {
+      "schema": { "$ref": "#/entities/SearchHistory" },
+      "description": "Smart keyword search history."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/CollectorSettings" },
+      "description": "Collector preferences."
+    }
+  }
+}

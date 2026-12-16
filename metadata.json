@@ -1,0 +1,6 @@
+{
+  "name": "INDODATA COLLECTOR",
+  "description": "Universal Article, Journal & News Data Collector with multi-layer deduplication, source rotation, batch checkpointing, and chunked CSV/Excel export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

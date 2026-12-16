@@ -1,0 +1,502 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'rahman.hakim2771@smk.belajar.id' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function hasParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidStringList(arr, maxItems) {
+      return arr is list && arr.size() <= maxItems && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidString(data.uid, 1, 128)
+        && isValidString(data.displayName, 1, 120)
+        && (data.role == 'collector' || (data.role == 'admin' && isAdmin()))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCollectedRecord(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'jobId', 'title', 'description', 'content', 'category',
+          'sourceName', 'originalUrl', 'canonicalUrl', 'normalizedUrl',
+          'doi', 'guid', 'author', 'publishedAt', 'collectedAt',
+          'language', 'keywords', 'contentHash', 'titleDateKey'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'jobId', 'title', 'description', 'content', 'category',
+          'sourceName', 'originalUrl', 'canonicalUrl', 'normalizedUrl',
+          'doi', 'guid', 'author', 'publishedAt', 'collectedAt',
+          'language', 'keywords', 'contentHash', 'titleDateKey'
+        ])
+        && data.ownerId == userId
+        && isValidString(data.jobId, 1, 128)
+        && isValidString(data.title, 3, 500)
+        && isValidString(data.description, 0, 4000)
+        && isValidString(data.content, 0, 20000)
+        && data.category in ['ARTICLE', 'JOURNAL', 'NEWS']
+        && isValidString(data.sourceName, 1, 200)
+        && isValidString(data.originalUrl, 0, 2000)
+        && isValidString(data.canonicalUrl, 0, 2000)
+        && isValidString(data.normalizedUrl, 0, 2000)
+        && isValidString(data.doi, 0, 256)
+        && isValidString(data.guid, 0, 500)
+        && isValidString(data.author, 0, 300)
+        && isValidString(data.publishedAt, 0, 64)
+        && data.collectedAt is timestamp
+        && isValidString(data.language, 1, 16)
+        && isValidStringList(data.keywords, 25)
+        && isValidString(data.contentHash, 16, 128)
+        && isValidString(data.titleDateKey, 1, 512);
+    }
+
+    function isValidDedupKey(data, userId) {
+      return data.keys().hasAll(['ownerId', 'keyType', 'keyValue', 'recordId', 'title', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'keyType', 'keyValue', 'recordId', 'title', 'createdAt'])
+        && data.ownerId == userId
+        && data.keyType in ['DOI', 'ORIGINAL_URL', 'CANONICAL_URL', 'GUID', 'NORMALIZED_URL', 'TITLE_DATE', 'CONTENT_HASH']
+        && isValidString(data.keyValue, 1, 1000)
+        && isValidString(data.recordId, 1, 128)
+        && isValidString(data.title, 1, 500)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSourceEntry(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'category', 'sourceType', 'url', 'isActive',
+          'foundCount', 'savedCount', 'duplicateCount', 'errorCount',
+          'lastCursor', 'lastError', 'lastCheckedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'category', 'sourceType', 'url', 'isActive',
+          'foundCount', 'savedCount', 'duplicateCount', 'errorCount',
+          'lastCursor', 'lastError', 'lastCheckedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && isValidString(data.name, 1, 200)
+        && data.category in ['ARTICLE', 'JOURNAL', 'NEWS']
+        && data.sourceType in ['API', 'RSS', 'SITEMAP', 'ARCHIVE']
+        && isValidString(data.url, 1, 2000)
+        && data.isActive is bool
+        && data.foundCount is int && data.foundCount >= 0
+        && data.savedCount is int && data.savedCount >= 0
+        && data.duplicateCount is int && data.duplicateCount >= 0
+        && data.errorCount is int && data.errorCount >= 0
+        && isValidString(data.lastCursor, 0, 500)
+        && isValidString(data.lastError, 0, 1000)
+        && isValidString(data.lastCheckedAt, 0, 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCollectionJob(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'targetCount', 'batchSize', 'keywords', 'categories', 'status',
+          'foundCount', 'savedCount', 'articleCount', 'journalCount', 'newsCount',
+          'duplicateCount', 'invalidCount', 'errorCount', 'activeSourceName',
+          'lastMessage', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'targetCount', 'batchSize', 'keywords', 'categories', 'status',
+          'foundCount', 'savedCount', 'articleCount', 'journalCount', 'newsCount',
+          'duplicateCount', 'invalidCount', 'errorCount', 'activeSourceName',
+          'lastMessage', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.targetCount is int && data.targetCount >= 1 && data.targetCount <= 10000000
+        && data.batchSize is int && data.batchSize >= 1 && data.batchSize <= 5000
+        && isValidStringList(data.keywords, 25)
+        && isValidStringList(data.categories, 3)
+        && data.status in ['IDLE', 'RUNNING', 'PAUSED', 'STOPPED', 'COMPLETED', 'FAILED']
+        && data.foundCount is int && data.foundCount >= 0
+        && data.savedCount is int && data.savedCount >= 0
+        && data.articleCount is int && data.articleCount >= 0
+        && data.journalCount is int && data.journalCount >= 0
+        && data.newsCount is int && data.newsCount >= 0
+        && data.duplicateCount is int && data.duplicateCount >= 0
+        && data.invalidCount is int && data.invalidCount >= 0
+        && data.errorCount is int && data.errorCount >= 0
+        && isValidString(data.activeSourceName, 0, 200)
+        && isValidString(data.lastMessage, 0, 1000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCollectionBatch(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'jobId', 'batchNumber', 'sourceId', 'sourceName',
+          'foundCount', 'savedCount', 'duplicateCount', 'invalidCount',
+          'errorCount', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'jobId', 'batchNumber', 'sourceId', 'sourceName',
+          'foundCount', 'savedCount', 'duplicateCount', 'invalidCount',
+          'errorCount', 'status', 'createdAt'
+        ])
+        && data.ownerId == userId
+        && isValidString(data.jobId, 1, 128)
+        && data.batchNumber is int && data.batchNumber >= 1
+        && isValidString(data.sourceId, 1, 128)
+        && isValidString(data.sourceName, 1, 200)
+        && data.foundCount is int && data.foundCount >= 0
+        && data.savedCount is int && data.savedCount >= 0
+        && data.duplicateCount is int && data.duplicateCount >= 0
+        && data.invalidCount is int && data.invalidCount >= 0
+        && data.errorCount is int && data.errorCount >= 0
+        && data.status in ['COMPLETED', 'FAILED', 'PARTIAL']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCollectionCheckpoint(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'jobId', 'lastBatchNumber', 'savedTotal', 'articleTotal',
+          'journalTotal', 'newsTotal', 'duplicateTotal', 'invalidTotal',
+          'errorTotal', 'lastSourceIndex', 'checkedKeywords', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'jobId', 'lastBatchNumber', 'savedTotal', 'articleTotal',
+          'journalTotal', 'newsTotal', 'duplicateTotal', 'invalidTotal',
+          'errorTotal', 'lastSourceIndex', 'checkedKeywords', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && isValidString(data.jobId, 1, 128)
+        && data.lastBatchNumber is int && data.lastBatchNumber >= 0
+        && data.savedTotal is int && data.savedTotal >= 0
+        && data.articleTotal is int && data.articleTotal >= 0
+        && data.journalTotal is int && data.journalTotal >= 0
+        && data.newsTotal is int && data.newsTotal >= 0
+        && data.duplicateTotal is int && data.duplicateTotal >= 0
+        && data.invalidTotal is int && data.invalidTotal >= 0
+        && data.errorTotal is int && data.errorTotal >= 0
+        && data.lastSourceIndex is int && data.lastSourceIndex >= 0
+        && isValidStringList(data.checkedKeywords, 100)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDuplicateLog(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'jobId', 'title', 'sourceName', 'category',
+          'matchType', 'matchedRecordId', 'similarityScore', 'originalUrl', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'jobId', 'title', 'sourceName', 'category',
+          'matchType', 'matchedRecordId', 'similarityScore', 'originalUrl', 'createdAt'
+        ])
+        && data.ownerId == userId
+        && isValidString(data.jobId, 1, 128)
+        && isValidString(data.title, 1, 500)
+        && isValidString(data.sourceName, 1, 200)
+        && data.category in ['ARTICLE', 'JOURNAL', 'NEWS']
+        && data.matchType in ['DOI', 'ORIGINAL_URL', 'CANONICAL_URL', 'GUID', 'NORMALIZED_URL', 'TITLE_DATE', 'TITLE_SIMILARITY', 'CONTENT_HASH']
+        && isValidString(data.matchedRecordId, 0, 128)
+        && data.similarityScore is number && data.similarityScore >= 0 && data.similarityScore <= 1
+        && isValidString(data.originalUrl, 0, 2000)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidScrapingError(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'jobId', 'sourceId', 'sourceName', 'url',
+          'errorMessage', 'statusCode', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'jobId', 'sourceId', 'sourceName', 'url',
+          'errorMessage', 'statusCode', 'createdAt'
+        ])
+        && data.ownerId == userId
+        && isValidString(data.jobId, 0, 128)
+        && isValidString(data.sourceId, 0, 128)
+        && isValidString(data.sourceName, 1, 200)
+        && isValidString(data.url, 0, 2000)
+        && isValidString(data.errorMessage, 1, 2000)
+        && data.statusCode is int && data.statusCode >= 0 && data.statusCode <= 999
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSearchHistory(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'baseKeyword', 'expandedKeywords', 'totalFound',
+          'totalSaved', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'baseKeyword', 'expandedKeywords', 'totalFound',
+          'totalSaved', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && isValidString(data.baseKeyword, 1, 200)
+        && isValidStringList(data.expandedKeywords, 40)
+        && data.totalFound is int && data.totalFound >= 0
+        && data.totalSaved is int && data.totalSaved >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCollectorSettings(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'defaultTarget', 'defaultBatchSize', 'rateLimitMs',
+          'similarityThreshold', 'respectRobotsTxt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'defaultTarget', 'defaultBatchSize', 'rateLimitMs',
+          'similarityThreshold', 'respectRobotsTxt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.defaultTarget is int && data.defaultTarget >= 1 && data.defaultTarget <= 10000000
+        && data.defaultBatchSize is int && data.defaultBatchSize >= 10 && data.defaultBatchSize <= 2000
+        && data.rateLimitMs is int && data.rateLimitMs >= 100 && data.rateLimitMs <= 30000
+        && data.similarityThreshold is number && data.similarityThreshold >= 0.5 && data.similarityThreshold <= 0.99
+        && data.respectRobotsTxt is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if false;
+
+      match /collected_data/{recordId} {
+        allow get: if isValidId(recordId) && isOwner(userId) && hasParentUser(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && hasParentUser(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(recordId)
+          && isOwner(userId)
+          && hasParentUser(userId)
+          && isValidCollectedRecord(incoming(), userId)
+          && incoming().collectedAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(recordId) && isOwner(userId) && hasParentUser(userId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /dedup_keys/{keyId} {
+        allow get: if isValidId(keyId) && isOwner(userId) && hasParentUser(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && hasParentUser(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(keyId)
+          && isOwner(userId)
+          && hasParentUser(userId)
+          && isValidDedupKey(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(keyId) && isOwner(userId) && hasParentUser(userId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /sources/{sourceId} {
+        allow get: if isValidId(sourceId) && isOwner(userId) && hasParentUser(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && hasParentUser(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(sourceId)
+          && isOwner(userId)
+          && hasParentUser(userId)
+          && isValidSourceEntry(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(sourceId)
+          && isOwner(userId)
+          && hasParentUser(userId)
+          && isValidSourceEntry(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'isActive', 'foundCount', 'savedCount', 'duplicateCount',
+              'errorCount', 'lastCursor', 'lastError', 'lastCheckedAt', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'url', 'isActive', 'updatedAt'])
+          );
+        allow delete: if isValidId(sourceId) && isOwner(userId) && hasParentUser(userId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /collection_jobs/{jobId} {
+        allow get: if isValidId(jobId) && isOwner(userId) && hasParentUser(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && hasParentUser(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(jobId)
+          && isOwner(userId)
+          && hasParentUser(userId)
+          && isValidCollectionJob(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(jobId)
+          && isOwner(userId)
+          && hasParentUser(userId)
+          && isValidCollectionJob(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || (
+              !(existing().status in ['COMPLETED', 'STOPPED'])
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'foundCount', 'savedCount', 'articleCount',
+                'journalCount', 'newsCount', 'duplicateCount', 'invalidCount',
+                'errorCount', 'activeSourceName', 'lastMessage', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if false;
+      }
+
+      match /collection_batches/{batchId} {
+        allow get: if isValidId(batchId) && isOwner(userId) && hasParentUser(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && hasParentUser(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(batchId)
+          && isOwner(userId)
+          && hasParentUser(userId)
+          && isValidCollectionBatch(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      match /collection_checkpoints/{checkpointId} {
+        allow get: if isValidId(checkpointId) && isOwner(userId) && hasParentUser(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && hasParentUser(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(checkpointId)
+          && isOwner(userId)
+          && hasParentUser(userId)
+          && isValidCollectionCheckpoint(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(checkpointId)
+          && isOwner(userId)
+          && hasParentUser(userId)
+          && isValidCollectionCheckpoint(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().jobId == existing().jobId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'lastBatchNumber', 'savedTotal', 'articleTotal', 'journalTotal',
+            'newsTotal', 'duplicateTotal', 'invalidTotal', 'errorTotal',
+            'lastSourceIndex', 'checkedKeywords', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      match /duplicate_logs/{logId} {
+        allow get: if isValidId(logId) && isOwner(userId) && hasParentUser(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && hasParentUser(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(logId)
+          && isOwner(userId)
+          && hasParentUser(userId)
+          && isValidDuplicateLog(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      match /scraping_errors/{errorId} {
+        allow get: if isValidId(errorId) && isOwner(userId) && hasParentUser(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && hasParentUser(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(errorId)
+          && isOwner(userId)
+          && hasParentUser(userId)
+          && isValidScrapingError(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(errorId) && isOwner(userId) && hasParentUser(userId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /search_history/{historyId} {
+        allow get: if isValidId(historyId) && isOwner(userId) && hasParentUser(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && hasParentUser(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(historyId)
+          && isOwner(userId)
+          && hasParentUser(userId)
+          && isValidSearchHistory(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(historyId)
+          && isOwner(userId)
+          && hasParentUser(userId)
+          && isValidSearchHistory(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().baseKeyword == existing().baseKeyword
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['expandedKeywords', 'totalFound', 'totalSaved', 'updatedAt']);
+        allow delete: if isValidId(historyId) && isOwner(userId) && hasParentUser(userId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /settings/{settingId} {
+        allow get: if isValidId(settingId) && isOwner(userId) && hasParentUser(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && hasParentUser(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(settingId)
+          && isOwner(userId)
+          && hasParentUser(userId)
+          && isValidCollectorSettings(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(settingId)
+          && isOwner(userId)
+          && hasParentUser(userId)
+          && isValidCollectorSettings(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'defaultTarget', 'defaultBatchSize', 'rateLimitMs',
+            'similarityThreshold', 'respectRobotsTxt', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+    }
+  }
+}

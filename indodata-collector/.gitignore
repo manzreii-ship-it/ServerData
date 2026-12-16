@@ -1,0 +1,11 @@
+.env
+.streamlit/secrets.toml
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+exports/
+*.csv
+*.xlsx
+.pytest_cache/
