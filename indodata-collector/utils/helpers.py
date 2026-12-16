@@ -63,19 +63,62 @@ def normalize_title(title: str | None) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+_ID_MONTHS = {
+    "januari": 1, "jan": 1,
+    "februari": 2, "feb": 2,
+    "maret": 3, "mar": 3,
+    "april": 4, "apr": 4,
+    "mei": 5, "may": 5,
+    "juni": 6, "jun": 6,
+    "juli": 7, "jul": 7,
+    "agustus": 8, "agu": 8, "agt": 8, "aug": 8,
+    "september": 9, "sep": 9, "sept": 9,
+    "oktober": 10, "okt": 10, "oct": 10,
+    "november": 11, "nov": 11, "nop": 11,
+    "desember": 12, "des": 12, "dec": 12,
+}
+
+
 def parse_date_iso(raw_date: str | None) -> str:
     if not raw_date:
         return ""
+    from email.utils import parsedate_to_datetime
     val = str(raw_date).strip()
-    for fmt in ("%Y-%m-%d", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S%z", "%a, %d %b %Y %H:%M:%S %Z", "%a, %d %b %Y %H:%M:%S %z"):
+
+    match = re.search(r"\b((?:19|20)\d{2})[-/](\d{1,2})[-/](\d{1,2})\b", val)
+    if match:
+        y, m, d = int(match.group(1)), int(match.group(2)), int(match.group(3))
+        if 1 <= m <= 12 and 1 <= d <= 31:
+            return f"{y:04d}-{m:02d}-{d:02d}"
+
+    try:
+        dt = parsedate_to_datetime(val)
+        return dt.strftime("%Y-%m-%d")
+    except Exception:
+        pass
+
+    try:
+        iso_candidate = val.replace("Z", "+00:00")
+        dt = datetime.fromisoformat(iso_candidate)
+        return dt.strftime("%Y-%m-%d")
+    except Exception:
+        pass
+
+    for fmt in ("%Y-%m-%d", "%Y-%m-%dT%H:%M:%SZ", "%a, %d %b %Y %H:%M:%S %Z", "%d %b %Y %H:%M:%S"):
         try:
             dt = datetime.strptime(val[:32], fmt)
             return dt.strftime("%Y-%m-%d")
         except Exception:
             continue
-    match = re.search(r"\b(19|20)\d{2}-\d{2}-\d{2}\b", val)
-    if match:
-        return match.group(0)
+
+    id_match = re.search(r"\b(\d{1,2})\s+([a-zA-Z]+)\s+((?:19|20)\d{2})\b", val)
+    if id_match:
+        d = int(id_match.group(1))
+        mon = _ID_MONTHS.get(id_match.group(2).lower())
+        y = int(id_match.group(3))
+        if mon and 1 <= d <= 31:
+            return f"{y:04d}-{mon:02d}-{d:02d}"
+
     year_match = re.search(r"\b(19|20)\d{2}\b", val)
     if year_match:
         return year_match.group(0)

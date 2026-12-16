@@ -3,6 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import { createHash } from 'node:crypto';
 import { XMLParser } from 'fast-xml-parser';
 import * as cheerio from 'cheerio';
 
@@ -115,9 +116,41 @@ async function isAllowedByRobots(targetUrl: URL): Promise<boolean> {
   return !disallowPaths.some((rule) => rule !== '' && (rule === '/' || reqPath.startsWith(rule)));
 }
 
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  rsquo: "'",
+  lsquo: "'",
+  rdquo: '"',
+  ldquo: '"',
+  ndash: '-',
+  mdash: '-',
+  hellip: '...',
+};
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : ' ';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : ' ';
+    })
+    .replace(/&([a-z]+);/gi, (full, name) => NAMED_HTML_ENTITIES[String(name).toLowerCase()] ?? full);
+}
+
 function cleanText(input: unknown): string {
   if (!input) return '';
-  return String(input).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  const decoded = decodeHtmlEntities(String(input));
+  return decodeHtmlEntities(decoded.replace(/<[^>]*>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function reconstructOpenAlexAbstract(inverted?: Record<string, number[]>): string {
@@ -256,6 +289,10 @@ interface RssCursorState {
   seenGuids: string[];
 }
 
+function shortSig(value: string): string {
+  return createHash('sha1').update(value).digest('hex').slice(0, 10);
+}
+
 function parseRssCursor(cursor: string): RssCursorState {
   if (!cursor || cursor === 'done' || cursor === 'error') {
     return { offset: 0, lastGuid: '', lastUrl: '', seenGuids: [] };
@@ -267,7 +304,7 @@ function parseRssCursor(cursor: string): RssCursorState {
         offset: Number.isFinite(Number(parsed.offset)) ? Math.max(0, Number(parsed.offset)) : 0,
         lastGuid: typeof parsed.lastGuid === 'string' ? parsed.lastGuid : '',
         lastUrl: typeof parsed.lastUrl === 'string' ? parsed.lastUrl : '',
-        seenGuids: Array.isArray(parsed.seenGuids) ? parsed.seenGuids.map(String).slice(-12) : [],
+        seenGuids: Array.isArray(parsed.seenGuids) ? parsed.seenGuids.map(String).slice(-40) : [],
       };
     }
   } catch {
@@ -280,11 +317,12 @@ function parseRssCursor(cursor: string): RssCursorState {
 }
 
 function serializeRssCursor(state: RssCursorState): string {
+  const compactSeen = state.seenGuids.slice(-30).map((g) => (g.length > 12 ? shortSig(g) : g));
   const payload = {
     offset: state.offset,
-    lastGuid: state.lastGuid.slice(0, 80),
-    lastUrl: state.lastUrl.slice(0, 120),
-    seenGuids: state.seenGuids.map((g) => g.slice(0, 50)).slice(-6),
+    lastGuid: state.lastGuid.slice(0, 100),
+    lastUrl: state.lastUrl.slice(0, 140),
+    seenGuids: compactSeen,
   };
   let encoded = JSON.stringify(payload);
   while (encoded.length > 480 && payload.seenGuids.length > 0) {
@@ -350,6 +388,85 @@ function extractCategoriesText(catField: unknown): string {
   return '';
 }
 
+const BROAD_NEWS_INDICATORS = new Set([
+  '*',
+  'all',
+  'semua',
+  'berita',
+  'news',
+  'terkini',
+  'latest',
+  'update',
+  'headline',
+  'indonesia',
+  'nasional',
+  'dunia',
+  'world',
+  'global',
+]);
+
+const NEWS_CONTEXT_STOPWORDS = new Set([
+  'dan', 'atau', 'yang', 'di', 'ke', 'dari', 'untuk', 'pada', 'dalam', 'dengan',
+  'the', 'and', 'or', 'in', 'on', 'of', 'for', 'to', 'with', 'about', 'amid',
+]);
+
+function isBroadNewsQuery(keywords: string[]): boolean {
+  const clean = keywords.map((k) => k.trim().toLowerCase()).filter(Boolean);
+  if (clean.length === 0) return true;
+  if (clean.some((k) => BROAD_NEWS_INDICATORS.has(k))) return true;
+  return clean.length >= 25;
+}
+
+function matchNewsContext(haystack: string, keywords: string[]): { matched: boolean; matchedKws: string[] } {
+  const phrases: string[] = [];
+  const tokens: string[] = [];
+  const seenP = new Set<string>();
+  const seenT = new Set<string>();
+
+  for (const raw of keywords) {
+    const clean = raw.trim().toLowerCase();
+    if (!clean || clean === '*') continue;
+    if (!seenP.has(clean)) {
+      seenP.add(clean);
+      phrases.push(clean);
+    }
+    const parts = clean.match(/[a-z0-9]{4,}/g) || [];
+    for (const tok of parts) {
+      if (!NEWS_CONTEXT_STOPWORDS.has(tok) && !seenT.has(tok)) {
+        seenT.add(tok);
+        tokens.push(tok);
+      }
+    }
+  }
+
+  if (isBroadNewsQuery(keywords)) {
+    const hits = phrases.filter((p) => haystack.includes(p)).slice(0, 10);
+    return { matched: true, matchedKws: hits };
+  }
+  if (phrases.length === 0 && tokens.length === 0) {
+    return { matched: true, matchedKws: [] };
+  }
+
+  const matched = phrases.filter((p) => matchesKeyword(haystack, p));
+  if (matched.length === 0) {
+    for (const tok of tokens) {
+      if (haystack.includes(tok)) {
+        matched.push(tok);
+      }
+    }
+  }
+  return { matched: matched.length > 0, matchedKws: matched.slice(0, 10) };
+}
+
+function resolveItemUrl(rawLink: string, baseUrl: URL): string {
+  if (!rawLink) return '';
+  try {
+    return new URL(decodeHtmlEntities(rawLink).trim(), baseUrl).toString();
+  } catch {
+    return rawLink.trim();
+  }
+}
+
 async function scrapeSource(params: {
   name: string;
   category: 'ARTICLE' | 'JOURNAL' | 'NEWS';
@@ -369,10 +486,9 @@ async function scrapeSource(params: {
   }
 
   const kwList = params.keywords.map((k) => k.trim()).filter((k) => k.length > 0 && k !== '*');
-  const effectiveKeywords = kwList.length > 0 ? kwList : ['world'];
+  const effectiveKeywords = kwList.length > 0 ? kwList : ['Indonesia', 'Ekonomi', 'Politik', 'Teknologi'];
   const kwLower = kwList.map((k) => k.toLowerCase());
-  const maxLimit = params.sourceType === 'RSS' ? 50 : 100;
-  const limit = Math.min(Math.max(params.limit || 25, 1), maxLimit);
+  const limit = Math.min(Math.max(params.limit || 25, 1), 100);
 
   if (params.sourceType === 'RSS') {
     const xmlText = await fetchTextWithTimeout(parsedUrl.toString());
@@ -386,14 +502,16 @@ async function scrapeSource(params: {
     }
 
     const state = parseRssCursor(params.cursor);
-    let offset = state.offset >= entries.length ? 0 : state.offset;
+    const offset = state.offset >= entries.length ? 0 : state.offset;
     const seenSet = new Set(state.seenGuids);
     const seenList = [...state.seenGuids];
     let lastGuid = state.lastGuid;
     let lastUrl = state.lastUrl;
 
     const items: ScrapedItem[] = [];
-    const isIndoSource = /antara|tempo|republika|cnnindonesia|kompas|detik/i.test(params.name + params.url);
+    const isIndoSource = /antara|tempo|republika|cnnindonesia|cnbcindonesia|detik|sindonews|okezone|viva|jpnn|liputan6|rri|kumparan|katadata|bbc indonesia|dw indonesia|mongabay|gl=id|hl=id|indonesia/i.test(
+      `${params.name} ${params.url}`,
+    );
 
     let idx = offset;
     while (idx < entries.length && items.length < limit) {
@@ -402,14 +520,18 @@ async function scrapeSource(params: {
 
       const rawTitle = typeof entry.title === 'object' && entry.title ? (entry.title as Record<string, unknown>)['#text'] : entry.title;
       const title = cleanText(rawTitle);
-      const link = extractLinkValue(entry.link);
+      const link = resolveItemUrl(extractLinkValue(entry.link), parsedUrl);
       const rawId = typeof entry.id === 'object' && entry.id ? (entry.id as Record<string, unknown>)['#text'] : entry.id;
       const rawGuid = typeof entry.guid === 'object' && entry.guid ? (entry.guid as Record<string, unknown>)['#text'] : entry.guid;
       const guid = cleanText(rawGuid || rawId || link);
       if (!title || (!link && !guid)) continue;
 
-      const dedupToken = (guid || link).slice(-50);
-      if ((guid && seenSet.has(guid)) || (dedupToken && seenSet.has(dedupToken)) || (link && seenSet.has(link))) {
+      const sigGuid = guid ? shortSig(guid) : '';
+      const sigLink = link ? shortSig(link) : '';
+      if (
+        (guid && (seenSet.has(guid) || seenSet.has(sigGuid))) ||
+        (link && (seenSet.has(link) || seenSet.has(sigLink)))
+      ) {
         continue;
       }
 
@@ -425,17 +547,23 @@ async function scrapeSource(params: {
       );
 
       const hay = `${title} ${descText} ${catsText} ${link}`.toLowerCase();
-      const matchedKws = kwLower.filter((kw) => matchesKeyword(hay, kw));
-
-      if (dedupToken) {
-        seenSet.add(dedupToken);
-        seenList.push(dedupToken);
+      let matchedKws: string[] = [];
+      if (params.category === 'NEWS') {
+        const res = matchNewsContext(hay, kwList);
+        if (!res.matched) continue;
+        matchedKws = res.matchedKws;
+      } else {
+        matchedKws = kwLower.filter((kw) => matchesKeyword(hay, kw));
+        if (kwLower.length > 0 && matchedKws.length === 0) {
+          continue;
+        }
       }
 
-      if (kwLower.length > 0 && matchedKws.length === 0) {
-        continue;
+      const sigToken = sigGuid || sigLink;
+      if (sigToken && !seenSet.has(sigToken)) {
+        seenSet.add(sigToken);
+        seenList.push(sigToken);
       }
-
       if (guid) lastGuid = guid;
       if (link) lastUrl = link;
 
@@ -801,6 +929,100 @@ async function scrapeSource(params: {
     const nextPos = hits.length < limit ? 0 : state.pos + hits.length;
     const exhausted = nextKwIdx >= effectiveKeywords.length;
     return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted };
+  }
+
+  if (lowerUrl.includes('news.google.com/rss/search')) {
+    const searchKeywords =
+      kwList.length > 0
+        ? kwList
+        : ['Indonesia', 'Ekonomi Indonesia', 'Politik Indonesia', 'Teknologi', 'Pendidikan', 'Olahraga', 'Konflik'];
+    const state = parseApiCursor(params.cursor, 1);
+    const kwIdx = state.kwIdx % searchKeywords.length;
+    const query = searchKeywords[kwIdx];
+    const searchUrl = new URL(`https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=id&gl=ID&ceid=ID:id`);
+    const xmlText = await fetchTextWithTimeout(searchUrl.toString());
+    const entries = extractRssEntries(xmlText);
+    const items: ScrapedItem[] = [];
+    for (const entry of entries.slice(0, limit)) {
+      const rawTitle = typeof entry.title === 'object' && entry.title ? (entry.title as Record<string, unknown>)['#text'] : entry.title;
+      const title = cleanText(rawTitle);
+      const link = resolveItemUrl(extractLinkValue(entry.link), searchUrl);
+      const rawGuid = typeof entry.guid === 'object' && entry.guid ? (entry.guid as Record<string, unknown>)['#text'] : entry.guid;
+      const guid = cleanText(rawGuid || link);
+      if (!title || (!link && !guid)) continue;
+      const rawDesc = entry.description || entry.summary;
+      const descText = cleanText(typeof rawDesc === 'object' && rawDesc ? (rawDesc as Record<string, unknown>)['#text'] : rawDesc) || title;
+      const pub = cleanText(entry.pubDate || entry.published || '');
+      const author = cleanText(
+        (entry.source && typeof entry.source === 'object' ? (entry.source as Record<string, unknown>)['#text'] : entry.source) ||
+          entry.author ||
+          params.name,
+      );
+      items.push({
+        title,
+        description: descText,
+        content: descText,
+        category: 'NEWS',
+        sourceName: params.name,
+        originalUrl: link,
+        canonicalUrl: link,
+        doi: '',
+        guid,
+        author,
+        publishedAt: pub,
+        language: 'id',
+        keywords: [query],
+      });
+    }
+    const nextKwIdx = kwIdx + 1;
+    const exhausted = nextKwIdx >= searchKeywords.length;
+    return {
+      items,
+      nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: 1 }),
+      exhausted,
+    };
+  }
+
+  if (lowerUrl.includes('/wp-json/wp/v2/posts')) {
+    const state = parseApiCursor(params.cursor, 1);
+    const perPage = Math.min(limit, 100);
+    const apiUrl = `${parsedUrl.origin}${parsedUrl.pathname}?per_page=${perPage}&page=${state.pos}`;
+    const { data } = await fetchJsonWithTimeout(apiUrl);
+    const rows = Array.isArray(data) ? (data as Array<Record<string, unknown>>) : [];
+    const items: ScrapedItem[] = [];
+    for (const row of rows) {
+      const titleObj = row.title as Record<string, unknown> | undefined;
+      const title = cleanText(titleObj?.rendered ?? row.title);
+      const itemUrl = String(row.link || '').trim();
+      if (!title || !itemUrl) continue;
+      const excerptObj = row.excerpt as Record<string, unknown> | undefined;
+      const contentObj = row.content as Record<string, unknown> | undefined;
+      const excerpt = cleanText(excerptObj?.rendered ?? '');
+      const body = cleanText(contentObj?.rendered ?? '') || excerpt || title;
+      const guidObj = row.guid as Record<string, unknown> | undefined;
+      const guid = cleanText(guidObj?.rendered ?? row.id ?? itemUrl);
+      items.push({
+        title,
+        description: (excerpt || body).slice(0, 1500),
+        content: body,
+        category: 'NEWS',
+        sourceName: params.name,
+        originalUrl: itemUrl,
+        canonicalUrl: itemUrl,
+        doi: '',
+        guid,
+        author: params.name,
+        publishedAt: String(row.date || ''),
+        language: 'id',
+        keywords: kwList.length > 0 ? kwList.slice(0, 8) : ['indonesia'],
+      });
+    }
+    const exhausted = rows.length < perPage;
+    return {
+      items,
+      nextCursor: JSON.stringify({ kwIdx: 0, pos: exhausted ? 1 : state.pos + 1 }),
+      exhausted,
+    };
   }
 
   if (lowerUrl.includes('api.gdeltproject.org')) {

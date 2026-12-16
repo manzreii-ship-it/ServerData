@@ -62,6 +62,64 @@ class DataRepository:
                     "total_errors": int(err.get("total_errors", 0)),
                 }
 
+    def get_news_dashboard_metrics(self) -> dict[str, Any]:
+        with db_transaction() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT COUNT(*)::BIGINT AS news_saved FROM collected_data WHERE category = 'NEWS';")
+                saved_row = _fetchone_dict(cur) or {}
+
+                cur.execute("SELECT COUNT(*)::BIGINT AS news_duplicates FROM duplicate_logs WHERE category = 'NEWS';")
+                dup_row = _fetchone_dict(cur) or {}
+
+                cur.execute(
+                    """
+                    SELECT
+                        COALESCE(SUM(found_count), 0)::BIGINT AS news_found,
+                        COALESCE(SUM(error_count), 0)::BIGINT AS news_source_errors,
+                        COUNT(*) FILTER (WHERE is_active = TRUE)::BIGINT AS news_active_sources,
+                        COUNT(*) FILTER (WHERE error_count > 0)::BIGINT AS news_error_sources
+                    FROM sources
+                    WHERE category = 'NEWS';
+                    """
+                )
+                src_agg = _fetchone_dict(cur) or {}
+
+                cur.execute(
+                    """
+                    SELECT
+                        COUNT(cb.id)::BIGINT AS news_pages_processed,
+                        COALESCE(SUM(cb.invalid_count + cb.error_count), 0)::BIGINT AS news_batch_failed
+                    FROM collection_batches cb
+                    JOIN sources s ON s.name = cb.source_name
+                    WHERE s.category = 'NEWS';
+                    """
+                )
+                batch_agg = _fetchone_dict(cur) or {}
+
+                cur.execute(
+                    """
+                    SELECT
+                        name, source_type, is_active, found_count, saved_count,
+                        duplicate_count, error_count, last_cursor, last_error, last_checked_at
+                    FROM sources
+                    WHERE category = 'NEWS'
+                    ORDER BY saved_count DESC, found_count DESC, id ASC;
+                    """
+                )
+                per_source = _fetchall_dict(cur)
+
+                news_failed = int(batch_agg.get("news_batch_failed", 0)) or int(src_agg.get("news_source_errors", 0))
+                return {
+                    "news_found": int(src_agg.get("news_found", 0)),
+                    "news_saved": int(saved_row.get("news_saved", 0)),
+                    "news_duplicates": int(dup_row.get("news_duplicates", 0)),
+                    "news_failed": news_failed,
+                    "news_active_sources": int(src_agg.get("news_active_sources", 0)),
+                    "news_error_sources": int(src_agg.get("news_error_sources", 0)),
+                    "news_pages_processed": int(batch_agg.get("news_pages_processed", 0)),
+                    "news_per_source": per_source,
+                }
+
     def list_sources(self, active_only: bool = False) -> list[dict[str, Any]]:
         with db_transaction() as conn:
             with conn.cursor() as cur:

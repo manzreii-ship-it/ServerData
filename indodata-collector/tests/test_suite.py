@@ -177,6 +177,29 @@ class InMemoryRepoStub:
     def query_paginated(self, limit: int, offset: int):
         return self.records[offset:offset + limit], len(self.records)
 
+    def get_news_dashboard_metrics(self):
+        news_records = [r for r in self.records if r.get("category") == "NEWS"]
+        news_dups = [d for d in self.duplicate_logs if d.get("category") == "NEWS"]
+        news_sources = [s for s in self.sources if s.get("category") == "NEWS"]
+        news_names = {s["name"] for s in news_sources}
+        news_batches = [b for b in self.batches if b.get("source_name") in news_names]
+        return {
+            "news_found": len(news_records) + len(news_dups),
+            "news_saved": len(news_records),
+            "news_duplicates": len(news_dups),
+            "news_failed": len([e for e in self.errors if e.get("source_name") in news_names]),
+            "news_active_sources": len([s for s in news_sources if s.get("is_active")]),
+            "news_error_sources": len({e.get("source_name") for e in self.errors if e.get("source_name") in news_names}),
+            "news_pages_processed": len(news_batches),
+            "news_per_source": [
+                {
+                    "name": s["name"],
+                    "saved_count": len([r for r in news_records if r.get("source_name") == s["name"]]),
+                }
+                for s in news_sources
+            ],
+        }
+
 
 class FakeSourceManager:
     def __init__(self, fail_on_call: int | None = None):
@@ -382,7 +405,7 @@ class IndoDataMandatoryTests(unittest.TestCase):
     def test_11_fast_collection_engine_parallel_bulk_and_benchmark(self):
         # 1. Adaptive batch presets & capability split (never ask 1.000 from 1 site)
         self.assertEqual(ADAPTIVE_BATCH_PRESETS, [100, 250, 500, 1000])
-        self.assertEqual(compute_adaptive_source_limit(1000, {"source_type": "RSS"}, 4), 50)
+        self.assertEqual(compute_adaptive_source_limit(1000, {"source_type": "RSS"}, 4), 100)
         self.assertEqual(compute_adaptive_source_limit(1000, {"source_type": "SITEMAP"}, 4), 15)
         self.assertEqual(compute_adaptive_source_limit(1000, {"source_type": "API"}, 4), 100)
 
@@ -471,6 +494,130 @@ class IndoDataMandatoryTests(unittest.TestCase):
             scheduler.telemetry["News 1"].priority_score(2),
             scheduler.telemetry["News SlowDup"].priority_score(2),
         )
+
+    def test_12_news_collector_audit_sources_pagination_dates_and_dashboard(self):
+        from collectors.news_collector import fetch_news
+        from core.keyword_engine import match_news_keywords
+        from database.migrations import DEFAULT_SOURCES
+        from utils.helpers import parse_date_iso
+
+        # 1. Expanded verified NEWS catalog + intact ARTICLE & JOURNAL sources
+        news_defaults = [s for s in DEFAULT_SOURCES if s[1] == "NEWS"]
+        article_defaults = [s for s in DEFAULT_SOURCES if s[1] == "ARTICLE"]
+        journal_defaults = [s for s in DEFAULT_SOURCES if s[1] == "JOURNAL"]
+        self.assertGreaterEqual(len(news_defaults), 55)
+        self.assertEqual(len(article_defaults), 4)
+        self.assertEqual(len(journal_defaults), 5)
+
+        # 2. Indonesian & RFC-822 date parsing
+        self.assertEqual(parse_date_iso("Wed, 16 Dec 2026 17:02:18 +0700"), "2026-12-16")
+        self.assertEqual(parse_date_iso("16 Desember 2026"), "2026-12-16")
+        self.assertEqual(parse_date_iso("5 Okt 2026"), "2026-10-05")
+        self.assertEqual(parse_date_iso("2026/08/17"), "2026-08-17")
+
+        # 3. Contextual NEWS matching (broad query & Indonesian affixes, never drops valid news)
+        ok_broad, _ = match_news_keywords("harga beras dan cabai naik di pasar tradisional", ["Berita", "Teknologi"])
+        self.assertTrue(ok_broad)
+        ok_affix, hits_affix = match_news_keywords("pertumbuhan perekonomian nasional melaju di kuartal ketiga", ["Ekonomi"])
+        self.assertTrue(ok_affix)
+        self.assertTrue(len(hits_affix) >= 1)
+
+        # 4. Multi-page Google News Pencarian & Mongabay WP API (strict NEWS categorization)
+        gnews_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel><title>Google News ID</title>
+          <item><title>Bank Indonesia Jaga Stabilitas Rupiah</title><link>https://news.google.com/articles/1</link><guid>gn-1</guid><description>Kebijakan moneter terbaru</description><pubDate>Wed, 16 Dec 2026 10:00:00 GMT</pubDate></item>
+        </channel></rss>"""
+
+        class FakeGNewsResp:
+            content = gnews_xml
+            def raise_for_status(self): pass
+
+        with patch("collectors.rss_collector.requests.get", return_value=FakeGNewsResp()):
+            g_items1, g_cur1, g_ex1 = fetch_news(
+                {"name": "Google News Indonesia Pencarian", "source_type": "API", "url": "https://news.google.com/rss/search"},
+                keywords=["Ekonomi", "Politik"],
+                cursor="",
+                limit=50,
+            )
+            self.assertEqual(len(g_items1), 1)
+            self.assertEqual(g_items1[0]["category"], "NEWS")
+            self.assertEqual(g_items1[0]["language"], "id")
+            self.assertFalse(g_ex1)
+
+            g_items2, _g_cur2, g_ex2 = fetch_news(
+                {"name": "Google News Indonesia Pencarian", "source_type": "API", "url": "https://news.google.com/rss/search"},
+                keywords=["Ekonomi", "Politik"],
+                cursor=g_cur1,
+                limit=50,
+            )
+            self.assertEqual(len(g_items2), 1)
+            self.assertTrue(g_ex2)
+
+        wp_page1 = [
+            {
+                "id": 101,
+                "link": "https://www.mongabay.co.id/2026/12/16/hutan-kalimantan/",
+                "date": "2026-12-16T08:00:00",
+                "title": {"rendered": "Konservasi Hutan Tropis Kalimantan"},
+                "excerpt": {"rendered": "<p>Ringkasan &amp; laporan lapangan.</p>"},
+                "content": {"rendered": "<p>Isi lengkap laporan konservasi.</p>"},
+                "guid": {"rendered": "https://www.mongabay.co.id/?p=101"},
+            }
+            for _ in range(2)
+        ]
+
+        class FakeWPResp:
+            def __init__(self, payload):
+                self._payload = payload
+            def raise_for_status(self): pass
+            def json(self): return self._payload
+
+        with patch("collectors.news_collector.safe_requests.get", side_effect=[FakeWPResp(wp_page1), FakeWPResp([])]):
+            wp_items1, wp_cur1, wp_ex1 = fetch_news(
+                {"name": "Mongabay Indonesia WP API", "source_type": "API", "url": "https://www.mongabay.co.id/wp-json/wp/v2/posts"},
+                keywords=["Indonesia"],
+                cursor="",
+                limit=2,
+            )
+            self.assertEqual(len(wp_items1), 2)
+            self.assertEqual(wp_items1[0]["category"], "NEWS")
+            self.assertFalse(wp_ex1)
+
+            wp_items2, _wp_cur2, wp_ex2 = fetch_news(
+                {"name": "Mongabay Indonesia WP API", "source_type": "API", "url": "https://www.mongabay.co.id/wp-json/wp/v2/posts"},
+                keywords=["Indonesia"],
+                cursor=wp_cur1,
+                limit=2,
+            )
+            self.assertEqual(len(wp_items2), 0)
+            self.assertTrue(wp_ex2)
+
+        # 5. Dashboard NEWS-only run metrics verification
+        repo = InMemoryRepoStub()
+        sm = FakeSourceManager()
+        bm = BatchManager(repo=repo, source_manager=sm)
+        repo.create_job("job-news-audit", 10, 5, ["Berita", "Indonesia"], ["NEWS"])
+        cp = CheckpointState(job_id="job-news-audit")
+        status = bm.run_manual_loop(
+            "job-news-audit", 10, 5, ["Berita", "Indonesia"], ["NEWS"],
+            cp, should_continue=lambda: "RUN",
+        )
+        self.assertEqual(status, "COMPLETED")
+        self.assertTrue(all(r["category"] == "NEWS" for r in repo.records))
+        news_metrics = repo.get_news_dashboard_metrics()
+        for key in (
+            "news_found",
+            "news_saved",
+            "news_duplicates",
+            "news_failed",
+            "news_active_sources",
+            "news_error_sources",
+            "news_pages_processed",
+            "news_per_source",
+        ):
+            self.assertIn(key, news_metrics)
+        self.assertEqual(news_metrics["news_saved"], 10)
+        self.assertGreaterEqual(news_metrics["news_pages_processed"], 2)
 
 
 if __name__ == "__main__":

@@ -255,11 +255,15 @@ class BatchManager:
             )
             if not wave_sources:
                 rss_errors = [f"{k}: {v}" for k, v in failed_sources.items()]
-                reason_summary = f" Penyebab kegagalan sumber: {'; '.join(rss_errors[:4])}" if rss_errors else ""
+                reason_summary = f" Gagal akses ({len(failed_sources)} sumber): {'; '.join(rss_errors[:4])}" if rss_errors else ""
+                exhausted_ok = max(0, len(exhausted_sources) - len(failed_sources))
                 self.repo.update_job_status(
                     job_id,
                     "STOPPED",
-                    last_message=f"Seluruh sumber tersedia telah diperiksa. Terkumpul {checkpoint.saved_total} dari target {target_count}.{reason_summary}",
+                    last_message=(
+                        f"Seluruh sumber tersedia habis diperiksa ({exhausted_ok} selesai paginasi, {len(failed_sources)} gagal). "
+                        f"Terkumpul {checkpoint.saved_total} data baru unik dari target {target_count}.{reason_summary}"
+                    ),
                 )
                 return "STOPPED"
 

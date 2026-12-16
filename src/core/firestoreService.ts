@@ -41,23 +41,80 @@ export const DEFAULT_SOURCES: Array<{
   sourceType: SourceType;
   url: string;
 }> = [
+  // JOURNAL (preserved intact)
   { id: 'src_crossref', name: 'Crossref Scientific Works', category: 'JOURNAL', sourceType: 'API', url: 'https://api.crossref.org/works' },
   { id: 'src_openalex', name: 'OpenAlex Research Works', category: 'JOURNAL', sourceType: 'API', url: 'https://api.openalex.org/works' },
   { id: 'src_doaj', name: 'DOAJ Open Access Journals', category: 'JOURNAL', sourceType: 'API', url: 'https://doaj.org/api/search/articles' },
   { id: 'src_semantic', name: 'Semantic Scholar Papers', category: 'JOURNAL', sourceType: 'API', url: 'https://api.semanticscholar.org/graph/v1/paper/search' },
   { id: 'src_arxiv_cs', name: 'arXiv Computer Science RSS', category: 'JOURNAL', sourceType: 'RSS', url: 'https://rss.arxiv.org/rss/cs' },
-  { id: 'src_antara', name: 'Antara News Terkini', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/terkini.xml' },
-  { id: 'src_antara_dunia', name: 'Antara News Dunia', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/dunia.xml' },
-  { id: 'src_tempo', name: 'Tempo Nasional RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://rss.tempo.co/nasional' },
-  { id: 'src_republika', name: 'Republika Online RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.republika.co.id/rss' },
-  { id: 'src_bbc', name: 'BBC World News RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://feeds.bbci.co.uk/news/world/rss.xml' },
-  { id: 'src_aljazeera', name: 'Al Jazeera English RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.aljazeera.com/xml/rss/all.xml' },
-  { id: 'src_guardian', name: 'The Guardian World RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.theguardian.com/world/rss' },
-  { id: 'src_gdelt', name: 'GDELT Global News API', category: 'NEWS', sourceType: 'API', url: 'https://api.gdeltproject.org/api/v2/doc/doc' },
+
+  // ARTICLE (preserved intact)
   { id: 'src_devto', name: 'Dev.to Public Articles API', category: 'ARTICLE', sourceType: 'API', url: 'https://dev.to/api/articles' },
   { id: 'src_wikipedia', name: 'Wikipedia OpenSearch API', category: 'ARTICLE', sourceType: 'API', url: 'https://en.wikipedia.org/w/api.php' },
   { id: 'src_hn', name: 'Hacker News Algolia API', category: 'ARTICLE', sourceType: 'API', url: 'https://hn.algolia.com/api/v1/search' },
   { id: 'src_conversation', name: 'The Conversation Global RSS', category: 'ARTICLE', sourceType: 'RSS', url: 'https://theconversation.com/global/articles.atom' },
+
+  // NEWS — Verified Indonesia Nasional, Regional, Ekonomi, Teknologi, Pendidikan, Olahraga, Politik, Internasional
+  { id: 'src_antara', name: 'Antara News Terkini', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/terkini.xml' },
+  { id: 'src_antara_top', name: 'Antara News Top News', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/top-news.xml' },
+  { id: 'src_antara_politik', name: 'Antara Politik', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/politik.xml' },
+  { id: 'src_antara_hukum', name: 'Antara Hukum', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/hukum.xml' },
+  { id: 'src_antara_ekonomi', name: 'Antara Ekonomi', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/ekonomi.xml' },
+  { id: 'src_antara_metro', name: 'Antara Metro Regional', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/metro.xml' },
+  { id: 'src_antara_olahraga', name: 'Antara Olahraga', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/olahraga.xml' },
+  { id: 'src_antara_tekno', name: 'Antara Teknologi', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/tekno.xml' },
+  { id: 'src_antara_humaniora', name: 'Antara Humaniora Pendidikan', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/humaniora.xml' },
+  { id: 'src_antara_dunia', name: 'Antara News Dunia', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/dunia.xml' },
+  { id: 'src_antara_jatim', name: 'Antara Regional Jatim', category: 'NEWS', sourceType: 'RSS', url: 'https://jatim.antaranews.com/rss/terkini.xml' },
+  { id: 'src_antara_jabar', name: 'Antara Regional Jabar', category: 'NEWS', sourceType: 'RSS', url: 'https://jabar.antaranews.com/rss/terkini.xml' },
+  { id: 'src_antara_jateng', name: 'Antara Regional Jateng', category: 'NEWS', sourceType: 'RSS', url: 'https://jateng.antaranews.com/rss/terkini.xml' },
+  { id: 'src_antara_sumut', name: 'Antara Regional Sumut', category: 'NEWS', sourceType: 'RSS', url: 'https://sumut.antaranews.com/rss/terkini.xml' },
+  { id: 'src_antara_sulsel', name: 'Antara Regional Sulsel', category: 'NEWS', sourceType: 'RSS', url: 'https://makassar.antaranews.com/rss/terkini.xml' },
+  { id: 'src_cnn_nasional', name: 'CNN Indonesia Nasional', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnnindonesia.com/nasional/rss' },
+  { id: 'src_cnn_ekonomi', name: 'CNN Indonesia Ekonomi', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnnindonesia.com/ekonomi/rss' },
+  { id: 'src_cnn_tekno', name: 'CNN Indonesia Teknologi', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnnindonesia.com/teknologi/rss' },
+  { id: 'src_cnn_olahraga', name: 'CNN Indonesia Olahraga', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnnindonesia.com/olahraga/rss' },
+  { id: 'src_cnn_inter', name: 'CNN Indonesia Internasional', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnnindonesia.com/internasional/rss' },
+  { id: 'src_cnbc_news', name: 'CNBC Indonesia News', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnbcindonesia.com/news/rss' },
+  { id: 'src_cnbc_market', name: 'CNBC Indonesia Market', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnbcindonesia.com/market/rss' },
+  { id: 'src_cnbc_tech', name: 'CNBC Indonesia Tech', category: 'NEWS', sourceType: 'RSS', url: 'https://www.cnbcindonesia.com/tech/rss' },
+  { id: 'src_detik_news', name: 'Detik News Nasional', category: 'NEWS', sourceType: 'RSS', url: 'https://news.detik.com/berita/rss' },
+  { id: 'src_detik_finance', name: 'Detik Finance Ekonomi', category: 'NEWS', sourceType: 'RSS', url: 'https://finance.detik.com/rss' },
+  { id: 'src_detik_inet', name: 'Detik Inet Teknologi', category: 'NEWS', sourceType: 'RSS', url: 'https://inet.detik.com/rss' },
+  { id: 'src_detik_sport', name: 'Detik Sport Olahraga', category: 'NEWS', sourceType: 'RSS', url: 'https://sport.detik.com/rss' },
+  { id: 'src_detik_edu', name: 'Detik Edu Pendidikan', category: 'NEWS', sourceType: 'RSS', url: 'https://www.detik.com/edu/rss' },
+  { id: 'src_tempo', name: 'Tempo Nasional RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://rss.tempo.co/nasional' },
+  { id: 'src_tempo_bisnis', name: 'Tempo Bisnis Ekonomi RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://rss.tempo.co/bisnis' },
+  { id: 'src_republika', name: 'Republika Online RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.republika.co.id/rss' },
+  { id: 'src_republika_nasional', name: 'Republika Nasional RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.republika.co.id/rss/nasional' },
+  { id: 'src_republika_ekonomi', name: 'Republika Ekonomi RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.republika.co.id/rss/ekonomi' },
+  { id: 'src_republika_inter', name: 'Republika Internasional RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.republika.co.id/rss/internasional' },
+  { id: 'src_republika_pend', name: 'Republika Pendidikan RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.republika.co.id/rss/pendidikan' },
+  { id: 'src_sindo_nasional', name: 'Sindonews Nasional RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://nasional.sindonews.com/rss' },
+  { id: 'src_sindo_ekbis', name: 'Sindonews Ekbis RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://ekbis.sindonews.com/rss' },
+  { id: 'src_sindo_daerah', name: 'Sindonews Daerah Regional RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://daerah.sindonews.com/rss' },
+  { id: 'src_sindo_tekno', name: 'Sindonews Tekno RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://tekno.sindonews.com/rss' },
+  { id: 'src_sindo_edukasi', name: 'Sindonews Edukasi RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://edukasi.sindonews.com/rss' },
+  { id: 'src_sindo_sports', name: 'Sindonews Sports RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://sports.sindonews.com/rss' },
+  { id: 'src_okezone_news', name: 'Okezone News RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://sindikasi.okezone.com/index.php/rss/1/RSS2.0' },
+  { id: 'src_okezone_econ', name: 'Okezone Economy RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://sindikasi.okezone.com/index.php/rss/11/RSS2.0' },
+  { id: 'src_okezone_tech', name: 'Okezone Techno RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://sindikasi.okezone.com/index.php/rss/16/RSS2.0' },
+  { id: 'src_okezone_sports', name: 'Okezone Sports RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://sindikasi.okezone.com/index.php/rss/14/RSS2.0' },
+  { id: 'src_viva', name: 'VIVA.co.id Berita RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.viva.co.id/get/all' },
+  { id: 'src_jpnn', name: 'JPNN.com Nasional RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.jpnn.com/index.php?mib=rss' },
+  { id: 'src_liputan6', name: 'Liputan6 News RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://feed.liputan6.com/rss/news' },
+  { id: 'src_rri', name: 'RRI Berita Nasional RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.rri.co.id/rss' },
+  { id: 'src_kumparan', name: 'Kumparan News RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://lapi.kumparan.com/v2.0/rss/' },
+  { id: 'src_katadata', name: 'Katadata Ekonomi RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://katadata.co.id/rss' },
+  { id: 'src_bbc_id', name: 'BBC Indonesia RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://feeds.bbci.co.uk/indonesia/rss.xml' },
+  { id: 'src_dw_id', name: 'DW Indonesia RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://rss.dw.com/xml/rss-ind-all' },
+  { id: 'src_gnews_id_top', name: 'Google News Indonesia Utama', category: 'NEWS', sourceType: 'RSS', url: 'https://news.google.com/rss?hl=id&gl=ID&ceid=ID:id' },
+  { id: 'src_gnews_id_search', name: 'Google News Indonesia Pencarian', category: 'NEWS', sourceType: 'API', url: 'https://news.google.com/rss/search' },
+  { id: 'src_mongabay_wp', name: 'Mongabay Indonesia WP API', category: 'NEWS', sourceType: 'API', url: 'https://www.mongabay.co.id/wp-json/wp/v2/posts' },
+  { id: 'src_bbc', name: 'BBC World News RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://feeds.bbci.co.uk/news/world/rss.xml' },
+  { id: 'src_aljazeera', name: 'Al Jazeera English RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.aljazeera.com/xml/rss/all.xml' },
+  { id: 'src_guardian', name: 'The Guardian World RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.theguardian.com/world/rss' },
+  { id: 'src_gdelt', name: 'GDELT Global News API', category: 'NEWS', sourceType: 'API', url: 'https://api.gdeltproject.org/api/v2/doc/doc' },
 ];
 
 export async function ensureUserWorkspace(uid: string, displayName: string): Promise<void> {
@@ -76,7 +133,7 @@ export async function ensureUserWorkspace(uid: string, displayName: string): Pro
     }
 
     const sourcesCol = collection(db, 'users', uid, 'sources');
-    const existingSources = await getDocs(query(sourcesCol, where('ownerId', '==', uid), limit(100)));
+    const existingSources = await getDocs(query(sourcesCol, where('ownerId', '==', uid), limit(200)));
     const existingIds = new Set(existingSources.docs.map((d) => d.id));
     const missingSources = DEFAULT_SOURCES.filter((s) => !existingIds.has(s.id));
     if (missingSources.length > 0) {
@@ -122,7 +179,27 @@ export async function ensureUserWorkspace(uid: string, displayName: string): Pro
   }
 }
 
-export async function fetchDashboardMetrics(uid: string): Promise<{
+export interface NewsSourceBreakdown {
+  sourceName: string;
+  isActive: boolean;
+  foundCount: number;
+  savedCount: number;
+  duplicateCount: number;
+  errorCount: number;
+}
+
+export interface NewsDashboardMetrics {
+  newsFound: number;
+  newsSaved: number;
+  newsDuplicates: number;
+  newsFailed: number;
+  newsActiveSources: number;
+  newsErrorSources: number;
+  newsPagesProcessed: number;
+  newsPerSource: NewsSourceBreakdown[];
+}
+
+export interface DashboardMetricsData {
   totalSaved: number;
   totalArticles: number;
   totalJournals: number;
@@ -130,25 +207,68 @@ export async function fetchDashboardMetrics(uid: string): Promise<{
   totalDuplicates: number;
   activeSources: number;
   errorSources: number;
-}> {
+  newsMetrics: NewsDashboardMetrics;
+}
+
+export async function fetchDashboardMetrics(uid: string): Promise<DashboardMetricsData> {
   const basePath = `users/${uid}/collected_data`;
   try {
     const col = collection(db, 'users', uid, 'collected_data');
-    const [allAgg, artAgg, jourAgg, newsAgg, dupAgg, sourcesSnap] = await Promise.all([
+    const [allAgg, artAgg, jourAgg, newsAgg, dupAgg, sourcesSnap, batchesSnap] = await Promise.all([
       getCountFromServer(query(col, where('ownerId', '==', uid))),
       getCountFromServer(query(col, where('ownerId', '==', uid), where('category', '==', 'ARTICLE'))),
       getCountFromServer(query(col, where('ownerId', '==', uid), where('category', '==', 'JOURNAL'))),
       getCountFromServer(query(col, where('ownerId', '==', uid), where('category', '==', 'NEWS'))),
       getCountFromServer(query(collection(db, 'users', uid, 'duplicate_logs'), where('ownerId', '==', uid))),
-      getDocs(query(collection(db, 'users', uid, 'sources'), where('ownerId', '==', uid), limit(100))),
+      getDocs(query(collection(db, 'users', uid, 'sources'), where('ownerId', '==', uid), limit(200))),
+      getDocs(query(collection(db, 'users', uid, 'collection_batches'), where('ownerId', '==', uid), limit(500))),
     ]);
 
     let activeSources = 0;
     let errorSources = 0;
+    let newsFound = 0;
+    let newsDuplicates = 0;
+    let newsActiveSources = 0;
+    let newsErrorSources = 0;
+    const newsSourceIds = new Set<string>();
+    const newsPerSource: NewsSourceBreakdown[] = [];
+
     sourcesSnap.forEach((d) => {
       const data = d.data();
       if (data.isActive) activeSources++;
       if ((data.errorCount || 0) > 0) errorSources++;
+
+      if (data.category === 'NEWS') {
+        newsSourceIds.add(d.id);
+        const foundCount = Number(data.foundCount || 0);
+        const savedCount = Number(data.savedCount || 0);
+        const duplicateCount = Number(data.duplicateCount || 0);
+        const errCount = Number(data.errorCount || 0);
+        newsFound += foundCount;
+        newsDuplicates += duplicateCount;
+        if (data.isActive) newsActiveSources++;
+        if (errCount > 0) newsErrorSources++;
+        newsPerSource.push({
+          sourceName: String(data.name || d.id),
+          isActive: Boolean(data.isActive),
+          foundCount,
+          savedCount,
+          duplicateCount,
+          errorCount: errCount,
+        });
+      }
+    });
+
+    newsPerSource.sort((a, b) => b.savedCount - a.savedCount || b.foundCount - a.foundCount);
+
+    let newsPagesProcessed = 0;
+    let newsFailed = 0;
+    batchesSnap.forEach((b) => {
+      const data = b.data();
+      if (newsSourceIds.has(String(data.sourceId || ''))) {
+        newsPagesProcessed++;
+        newsFailed += Number(data.invalidCount || 0) + Number(data.errorCount || 0);
+      }
     });
 
     return {
@@ -159,6 +279,16 @@ export async function fetchDashboardMetrics(uid: string): Promise<{
       totalDuplicates: dupAgg.data().count,
       activeSources,
       errorSources,
+      newsMetrics: {
+        newsFound,
+        newsSaved: newsAgg.data().count,
+        newsDuplicates,
+        newsFailed,
+        newsActiveSources,
+        newsErrorSources,
+        newsPagesProcessed,
+        newsPerSource,
+      },
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, basePath);
@@ -168,7 +298,7 @@ export async function fetchDashboardMetrics(uid: string): Promise<{
 export async function listSources(uid: string): Promise<SourceEntry[]> {
   const path = `users/${uid}/sources`;
   try {
-    const snap = await getDocs(query(collection(db, 'users', uid, 'sources'), where('ownerId', '==', uid), limit(100)));
+    const snap = await getDocs(query(collection(db, 'users', uid, 'sources'), where('ownerId', '==', uid), limit(200)));
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SourceEntry, 'id'>) }));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);

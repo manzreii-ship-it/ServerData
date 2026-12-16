@@ -55,7 +55,7 @@ export function CollectorView({
   const [customTarget, setCustomTarget] = useState<string>('2500');
   const [batchSize, setBatchSize] = useState<number>(() => nearestAdaptiveBatch(defaultBatchSize || 250));
   const [maxWorkers, setMaxWorkers] = useState<number>(4);
-  const [keywordInput, setKeywordInput] = useState<string>('CONFLICT');
+  const [keywordInput, setKeywordInput] = useState<string>('Berita, Indonesia, Ekonomi, Politik, Teknologi, Konflik');
   const [categories, setCategories] = useState<DataCategory[]>(['ARTICLE', 'JOURNAL', 'NEWS']);
   const [formError, setFormError] = useState<string>('');
 
@@ -178,7 +178,7 @@ export function CollectorView({
                 })}
               </div>
               <p className="mt-1.5 text-xs text-slate-500">
-                Kuota gelombang dibagi adaptif ke beberapa sumber paralel sesuai kapasitas (RSS maks 50, API maks 100 per sumber).
+                Kuota gelombang dibagi adaptif ke beberapa sumber paralel sesuai kapasitas (RSS & API maks 100, Sitemap maks 15 per sumber).
               </p>
             </div>
 
@@ -251,6 +251,22 @@ export function CollectorView({
                 </button>
               );
             })}
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={() => setCategories(['NEWS'])}
+              className="px-3.5 py-2 text-sm font-medium rounded-md border border-sky-300 text-sky-800 bg-sky-50 hover:bg-sky-100 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+            >
+              Hanya Berita (NEWS)
+            </button>
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={() => setCategories(['ARTICLE', 'JOURNAL', 'NEWS'])}
+              className="px-3.5 py-2 text-sm font-medium rounded-md border border-slate-300 text-slate-700 bg-white hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+            >
+              Semua Kategori
+            </button>
           </div>
         </div>
 

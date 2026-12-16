@@ -99,7 +99,6 @@ export function computeAdaptiveSourceLimit(
 ): number {
   const perShare = Math.max(15, Math.floor(batchBudget / Math.max(1, activeWaveSize)));
   if (source.sourceType === 'SITEMAP') return Math.min(perShare, 15);
-  if (source.sourceType === 'RSS') return Math.min(perShare, 50);
   return Math.min(perShare, 100);
 }
 
@@ -346,13 +345,13 @@ export async function runManualCollectionLoop(params: {
     }
 
     if (exhaustedIds.size >= sourceList.length) {
-      let msg = `Seluruh sumber tersedia telah diperiksa. Terkumpul ${currentJob.savedCount} dari target ${currentJob.targetCount}.`;
+      let msg = `Seluruh sumber tersedia telah diperiksa (${succeededNewsCount} sumber berita merespons, ${failedNewsSources.length} sumber berita gagal). Terkumpul ${currentJob.savedCount} dari target ${currentJob.targetCount}.`;
       if (currentJob.categories.includes('NEWS') && succeededNewsCount === 0 && failedNewsSources.length > 0) {
         const causes = failedNewsSources
           .slice(0, 4)
           .map((f) => `${f.name}: ${f.error}`)
           .join('; ');
-        msg = `${msg} Semua sumber berita gagal diakses (${causes}).`;
+        msg = `${msg} Penyebab kegagalan sumber berita: ${causes}.`;
       }
       await updateJobStatus(uid, currentJob.id, 'STOPPED', msg);
       currentJob = { ...currentJob, status: 'STOPPED', lastMessage: msg };

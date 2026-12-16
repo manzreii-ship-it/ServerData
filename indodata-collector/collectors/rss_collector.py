@@ -1,7 +1,10 @@
+import hashlib
+import html
 import json
 import re
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree as ET
 
@@ -15,7 +18,11 @@ try:
 except ImportError:
     class _RequestsShim:
         @staticmethod
-        def get(url: str, headers: dict[str, str] | None = None, timeout: int = 15, **_kwargs: Any):
+        def get(url: str, headers: dict[str, str] | None = None, params: dict[str, Any] | None = None, timeout: int = 15, **_kwargs: Any):
+            if params:
+                from urllib.parse import urlencode
+                sep = "&" if "?" in url else "?"
+                url = f"{url}{sep}{urlencode(params)}"
             req = Request(url, headers=headers or {})
             with urlopen(req, timeout=timeout) as resp:
                 raw = resp.read()
@@ -35,6 +42,7 @@ try:
 except ImportError:
     BeautifulSoup = None  # type: ignore[assignment]
 
+from core.keyword_engine import match_news_keywords
 from utils.helpers import normalize_whitespace
 
 RSS_HEADERS = {
@@ -42,51 +50,100 @@ RSS_HEADERS = {
     "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
 }
 
+INDO_SOURCE_HINTS = (
+    "antara", "tempo", "republika", "cnnindonesia", "cnbcindonesia", "detik",
+    "sindonews", "okezone", "viva", "jpnn", "liputan6", "rri", "kumparan",
+    "katadata", "bbc indonesia", "dw indonesia", "mongabay", "gl=id", "hl=id",
+    "indonesia",
+)
+
 
 def _strip_html(raw: str) -> str:
     if not raw:
         return ""
+    unescaped = html.unescape(str(raw))
     if BeautifulSoup is not None:
-        soup = BeautifulSoup(raw, "html.parser")
+        soup = BeautifulSoup(unescaped, "html.parser")
         return normalize_whitespace(soup.get_text(" "))
-    return normalize_whitespace(re.sub(r"<[^>]+>", " ", raw))
+    return normalize_whitespace(re.sub(r"<[^>]+>", " ", unescaped))
+
+
+def _short_sig(value: str) -> str:
+    return hashlib.sha1(value.encode("utf-8", errors="ignore")).hexdigest()[:10]
+
+
+def _extract_entries_regex_fallback(xml_text: str) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    for block in re.findall(r"<item\b[^>]*>(.*?)</item>", xml_text, flags=re.IGNORECASE | re.DOTALL):
+        def _tag(t: str) -> str:
+            m = re.search(rf"<{t}\b[^>]*>(?:<!\[CDATA\[(.*?)\]\]>|(.*?))</{t}>", block, flags=re.IGNORECASE | re.DOTALL)
+            if not m:
+                return ""
+            return (m.group(1) if m.group(1) is not None else m.group(2) or "").strip()
+
+        cats = [
+            {"term": (c1 if c1 is not None else c2 or "").strip()}
+            for c1, c2 in re.findall(r"<category\b[^>]*>(?:<!\[CDATA\[(.*?)\]\]>|(.*?))</category>", block, flags=re.IGNORECASE | re.DOTALL)
+        ]
+        entries.append({
+            "title": html.unescape(_tag("title")),
+            "link": html.unescape(_tag("link")),
+            "guid": html.unescape(_tag("guid")),
+            "description": _tag("description"),
+            "summary": _tag("description"),
+            "published": _tag("pubDate") or _tag("dc:date"),
+            "author": _tag("author") or _tag("dc:creator"),
+            "tags": cats,
+        })
+    return entries
 
 
 def _parse_feed_entries(content: bytes) -> list[dict[str, Any]]:
     if feedparser is not None:
         parsed = feedparser.parse(content)
-        return list(parsed.entries or [])
+        if parsed.entries:
+            return list(parsed.entries)
 
-    root = ET.fromstring(content)
+    xml_text = content.decode("utf-8", errors="replace")
+    try:
+        root = ET.fromstring(content)
+    except Exception:
+        return _extract_entries_regex_fallback(xml_text)
+
     entries: list[dict[str, Any]] = []
-    # Standard RSS 2.0 <item>
     for item in root.findall(".//item"):
         tags = [{"term": (c.text or "").strip()} for c in item.findall("category") if c.text]
+        content_encoded = item.findtext("{http://purl.org/rss/1.0/modules/content/}encoded") or ""
+        desc = item.findtext("description") or ""
         entries.append({
             "title": item.findtext("title") or "",
             "link": item.findtext("link") or "",
             "guid": item.findtext("guid") or "",
-            "summary": item.findtext("description") or "",
-            "description": item.findtext("description") or "",
-            "published": item.findtext("pubDate") or "",
-            "author": item.findtext("author") or "",
+            "summary": desc,
+            "description": desc,
+            "content": [{"value": content_encoded}] if content_encoded else [],
+            "published": item.findtext("pubDate") or item.findtext("{http://purl.org/dc/elements/1.1/}date") or "",
+            "author": item.findtext("author") or item.findtext("{http://purl.org/dc/elements/1.1/}creator") or "",
             "tags": tags,
         })
     if not entries:
-        # Atom <entry>
         for entry in root.findall(".//{http://www.w3.org/2005/Atom}entry"):
-            link_el = entry.find("{http://www.w3.org/2005/Atom}link")
+            link_el = entry.find("{http://www.w3.org/2005/Atom}link[@rel='alternate']") or entry.find("{http://www.w3.org/2005/Atom}link")
             link = link_el.attrib.get("href", "") if link_el is not None else ""
+            raw_content = entry.findtext("{http://www.w3.org/2005/Atom}content") or ""
             entries.append({
                 "title": entry.findtext("{http://www.w3.org/2005/Atom}title") or "",
                 "link": link,
                 "id": entry.findtext("{http://www.w3.org/2005/Atom}id") or "",
-                "summary": entry.findtext("{http://www.w3.org/2005/Atom}summary") or "",
+                "summary": entry.findtext("{http://www.w3.org/2005/Atom}summary") or raw_content,
+                "content": [{"value": raw_content}] if raw_content else [],
                 "published": entry.findtext("{http://www.w3.org/2005/Atom}published")
                 or entry.findtext("{http://www.w3.org/2005/Atom}updated")
                 or "",
                 "tags": [],
             })
+    if not entries:
+        return _extract_entries_regex_fallback(xml_text)
     return entries
 
 
@@ -105,10 +162,10 @@ def parse_rss_cursor(cursor: str) -> dict[str, Any]:
         parsed = json.loads(cursor)
         if isinstance(parsed, dict):
             return {
-                "offset": int(parsed.get("offset", 0)),
+                "offset": max(0, int(parsed.get("offset", 0))),
                 "last_guid": str(parsed.get("last_guid", "")),
                 "last_url": str(parsed.get("last_url", "")),
-                "seen_guids": list(parsed.get("seen_guids", []))[-60:],
+                "seen_guids": list(parsed.get("seen_guids", []))[-40:],
             }
     except Exception:
         pass
@@ -118,15 +175,16 @@ def parse_rss_cursor(cursor: str) -> dict[str, Any]:
 
 
 def serialize_rss_cursor(offset: int, last_guid: str, last_url: str, seen_guids: list[str]) -> str:
+    compact_seen = [_short_sig(g) if len(g) > 12 else g for g in seen_guids[-30:]]
     payload = {
         "offset": offset,
-        "last_guid": last_guid[:120],
-        "last_url": last_url[:160],
-        "seen_guids": [g[:80] for g in seen_guids[-20:]],
+        "last_guid": last_guid[:100],
+        "last_url": last_url[:140],
+        "seen_guids": compact_seen,
     }
     encoded = json.dumps(payload, separators=(",", ":"))
-    if len(encoded) > 480:
-        payload["seen_guids"] = [g[:80] for g in seen_guids[-5:]]
+    while len(encoded) > 480 and len(payload["seen_guids"]) > 0:
+        payload["seen_guids"].pop(0)
         encoded = json.dumps(payload, separators=(",", ":"))
     return encoded[:500]
 
@@ -137,12 +195,12 @@ def fetch_rss_paginated(
     category: str,
     keywords: list[str] | None = None,
     cursor: str = "",
-    limit: int = 25,
+    limit: int = 50,
     timeout: int = 15,
 ) -> tuple[list[dict[str, Any]], str, bool]:
     """
     Fetch RSS/Atom entries with real offset pagination and checked GUID/URL history.
-    Returns (items, next_cursor_json, exhausted).
+    Supports contextual NEWS matching (broad & synonym/token matching) and resilient HTML/XML parsing.
     """
     resp = requests.get(url, headers=RSS_HEADERS, timeout=timeout)
     resp.raise_for_status()
@@ -158,12 +216,12 @@ def fetch_rss_paginated(
     last_guid = state["last_guid"]
     last_url = state["last_url"]
 
-    # If feed restarted/updated at the top and offset exceeds entries, reset offset to 0 but keep seen_set
     if offset >= len(entries):
         offset = 0
 
     kw_lower = [k.lower().strip() for k in (keywords or []) if k.strip() and k.strip() != "*"]
-    is_indo = any(s in (source_name + url).lower() for s in ("antara", "tempo", "republika", "cnnindonesia", "kompas"))
+    meta_lower = (source_name + " " + url).lower()
+    is_indo = any(s in meta_lower for s in INDO_SOURCE_HINTS)
 
     results: list[dict[str, Any]] = []
     idx = offset
@@ -172,47 +230,61 @@ def fetch_rss_paginated(
         entry = entries[idx]
         idx += 1
 
-        title = normalize_whitespace(entry.get("title", ""))
-        link = str(entry.get("link") or "").strip()
-        guid = normalize_whitespace(entry.get("id") or entry.get("guid") or link)
+        title = _strip_html(entry.get("title", ""))
+        raw_link = html.unescape(str(entry.get("link") or "").strip())
+        link = urljoin(url, raw_link) if raw_link else ""
+        raw_guid = normalize_whitespace(entry.get("id") or entry.get("guid") or link)
+        guid = raw_guid or link
         if not title or (not link and not guid):
             continue
 
-        # Skip items already inspected in previous RSS cursor history
-        if (guid and guid in seen_set) or (link and link in seen_set):
+        sig_guid = _short_sig(guid) if guid else ""
+        sig_link = _short_sig(link) if link else ""
+        if (
+            (guid and (guid in seen_set or sig_guid in seen_set))
+            or (link and (link in seen_set or sig_link in seen_set))
+        ):
             continue
 
         summary = _strip_html(entry.get("summary") or entry.get("description") or "")
         content_list = entry.get("content") or []
         body = _strip_html(content_list[0].get("value", "")) if content_list else summary
+        if not summary:
+            summary = body or title
+        if not body:
+            body = summary or title
+
         tags_text = " ".join(
             normalize_whitespace(t.get("term", ""))
             for t in (entry.get("tags") or [])
             if isinstance(t, dict)
         )
-        published = str(entry.get("published") or entry.get("updated") or "")
+        published = str(entry.get("published") or entry.get("updated") or "").strip()
         author = normalize_whitespace(entry.get("author") or "")
 
         haystack = f"{title} {summary} {body} {tags_text} {link}".lower()
-        matched_kws = [k for k in kw_lower if _matches_keyword(haystack, k)] if kw_lower else []
-        if kw_lower and not matched_kws:
-            # Record seen GUID/URL so we don't re-scan irrelevant old feed items repeatedly
-            if guid:
-                seen_set.add(guid)
-                seen_list.append(guid)
-            continue
+        if category == "NEWS":
+            matched, matched_kws = match_news_keywords(haystack, keywords)
+            if not matched:
+                continue
+        else:
+            matched_kws = [k for k in kw_lower if _matches_keyword(haystack, k)] if kw_lower else []
+            if kw_lower and not matched_kws:
+                continue
 
+        token = sig_guid or sig_link
+        if token and token not in seen_set:
+            seen_set.add(token)
+            seen_list.append(token)
         if guid:
-            seen_set.add(guid)
-            seen_list.append(guid)
             last_guid = guid
         if link:
             last_url = link
 
         results.append({
             "title": title,
-            "description": summary or title,
-            "content": body or summary or title,
+            "description": summary,
+            "content": body,
             "category": category,
             "source_name": source_name,
             "original_url": link,

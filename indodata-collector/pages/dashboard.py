@@ -6,6 +6,7 @@ from utils.helpers import format_int
 def render(repo) -> None:
     st.title("Dashboard")
     metrics = repo.get_dashboard_metrics()
+    news_metrics = repo.get_news_dashboard_metrics() if hasattr(repo, "get_news_dashboard_metrics") else None
     latest_job = repo.get_latest_resumable_job() or (repo.list_jobs(limit=1)[0] if repo.list_jobs(limit=1) else None)
 
     c1, c2, c3, c4 = st.columns(4)
@@ -18,6 +19,40 @@ def render(repo) -> None:
     c5.metric("TOTAL DATA DUPLIKAT", format_int(metrics["total_duplicates"]))
     c6.metric("TOTAL SUMBER AKTIF", format_int(metrics["active_sources"]))
     c7.metric("TOTAL SUMBER ERROR", format_int(metrics["error_sources"]))
+
+    if news_metrics:
+        st.divider()
+        st.subheader("Monitor Khusus Berita (NEWS Collector)")
+        n1, n2, n3, n4 = st.columns(4)
+        n1.metric("Total Berita Ditemukan", format_int(news_metrics["news_found"]))
+        n2.metric("Berita Baru Disimpan", format_int(news_metrics["news_saved"]))
+        n3.metric("Berita Duplikat", format_int(news_metrics["news_duplicates"]))
+        n4.metric("Berita Gagal Diproses", format_int(news_metrics["news_failed"]))
+
+        n5, n6, n7, _ = st.columns(4)
+        n5.metric("Sumber Berita Aktif", format_int(news_metrics["news_active_sources"]))
+        n6.metric("Sumber Berita Gagal", format_int(news_metrics["news_error_sources"]))
+        n7.metric("Halaman / Feed Diproses", format_int(news_metrics["news_pages_processed"]))
+
+        if news_metrics["news_per_source"]:
+            st.markdown("**Data Berita Baru per Sumber**")
+            st.dataframe(
+                [
+                    {
+                        "Sumber": s["name"],
+                        "Tipe": s["source_type"],
+                        "Status": "Aktif" if s["is_active"] else "Nonaktif",
+                        "Ditemukan": int(s["found_count"]),
+                        "Berita Baru": int(s["saved_count"]),
+                        "Duplikat": int(s["duplicate_count"]),
+                        "Error": int(s["error_count"]),
+                        "Error Terakhir": s.get("last_error") or "-",
+                    }
+                    for s in news_metrics["news_per_source"]
+                ],
+                use_container_width=True,
+                hide_index=True,
+            )
 
     st.divider()
     st.subheader("Progress Target Pengambilan Terbaru")

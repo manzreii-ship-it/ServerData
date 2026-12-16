@@ -31,7 +31,10 @@ def render(repo) -> None:
         batch_choice = st.selectbox("Ukuran Adaptive Batch", batch_labels, index=default_idx)
         batch_size = ADAPTIVE_BATCH_PRESETS[batch_labels.index(batch_choice)]
 
-    raw_kw = st.text_input("Keyword Pencarian (pisahkan koma, misal: CONFLICT, Ekonomi)", value="CONFLICT")
+    raw_kw = st.text_input(
+        "Keyword Pencarian (pisahkan koma; gunakan 'Berita, Indonesia' untuk semua berita terkini)",
+        value="Berita, Indonesia, Ekonomi, Politik, Teknologi, Konflik",
+    )
     categories = st.multiselect("Kategori Sumber", ["ARTICLE", "JOURNAL", "NEWS"], default=["ARTICLE", "JOURNAL", "NEWS"])
 
     parsed_keywords = [k.strip() for k in raw_kw.split(",") if k.strip()]

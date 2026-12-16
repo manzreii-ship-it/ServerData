@@ -37,11 +37,9 @@ def compute_adaptive_source_limit(batch_budget: int, source: dict[str, Any], act
     a single website for a 1.000-record batch.
     """
     src_type = str(source.get("source_type", "RSS")).upper()
-    per_share = max(15, batch_budget // max(1, active_wave_size))
+    per_share = max(20, batch_budget // max(1, active_wave_size))
     if src_type == "SITEMAP":
         return min(per_share, 15)
-    if src_type == "RSS":
-        return min(per_share, 50)
     return min(per_share, 100)
 
 

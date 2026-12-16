@@ -1,17 +1,8 @@
+import type { DashboardMetricsData } from '../../core/firestoreService.ts';
 import type { CollectionJob, SearchHistoryEntry } from '../../core/types.ts';
 
-interface DashboardMetrics {
-  totalSaved: number;
-  totalArticles: number;
-  totalJournals: number;
-  totalNews: number;
-  totalDuplicates: number;
-  activeSources: number;
-  errorSources: number;
-}
-
 interface DashboardViewProps {
-  metrics: DashboardMetrics;
+  metrics: DashboardMetricsData;
   latestJob: CollectionJob | null;
   searchHistory: SearchHistoryEntry[];
   onNavigateToCollector: () => void;
@@ -156,6 +147,103 @@ export function DashboardView({
             </button>
           </div>
         )}
+      </section>
+
+      <section className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-200">
+        <div className="p-6">
+          <h2 className="text-base font-semibold text-slate-900">Monitor Khusus Berita (NEWS Collector)</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Metrik real-time sumber berita nasional, regional, ekonomi, teknologi, pendidikan, olahraga, politik, dan internasional.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
+          <div className="p-5">
+            <div className="text-xs font-medium text-slate-500">Total Berita Ditemukan</div>
+            <div className="mt-2 text-2xl font-semibold text-slate-900 font-mono-num">
+              {fmt(metrics.newsMetrics.newsFound)}
+            </div>
+          </div>
+          <div className="p-5">
+            <div className="text-xs font-medium text-slate-500">Berita Baru Disimpan</div>
+            <div className="mt-2 text-2xl font-semibold text-emerald-700 font-mono-num">
+              {fmt(metrics.newsMetrics.newsSaved)}
+            </div>
+          </div>
+          <div className="p-5">
+            <div className="text-xs font-medium text-slate-500">Berita Duplikat</div>
+            <div className="mt-2 text-2xl font-semibold text-amber-700 font-mono-num">
+              {fmt(metrics.newsMetrics.newsDuplicates)}
+            </div>
+          </div>
+          <div className="p-5">
+            <div className="text-xs font-medium text-slate-500">Berita Gagal Diproses</div>
+            <div className="mt-2 text-2xl font-semibold text-red-700 font-mono-num">
+              {fmt(metrics.newsMetrics.newsFailed)}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
+          <div className="p-5">
+            <div className="text-xs font-medium text-slate-500">Sumber Berita Aktif</div>
+            <div className="mt-2 text-xl font-semibold text-slate-900 font-mono-num">
+              {fmt(metrics.newsMetrics.newsActiveSources)}
+            </div>
+          </div>
+          <div className="p-5">
+            <div className="text-xs font-medium text-slate-500">Sumber Berita Gagal</div>
+            <div
+              className={`mt-2 text-xl font-semibold font-mono-num ${
+                metrics.newsMetrics.newsErrorSources > 0 ? 'text-red-700' : 'text-slate-900'
+              }`}
+            >
+              {fmt(metrics.newsMetrics.newsErrorSources)}
+            </div>
+          </div>
+          <div className="p-5">
+            <div className="text-xs font-medium text-slate-500">Halaman / Feed Diproses</div>
+            <div className="mt-2 text-xl font-semibold text-slate-900 font-mono-num">
+              {fmt(metrics.newsMetrics.newsPagesProcessed)}
+            </div>
+          </div>
+        </div>
+
+        <div className="p-6">
+          <h3 className="text-sm font-semibold text-slate-900">Data Berita Baru per Sumber</h3>
+          {metrics.newsMetrics.newsPerSource.length > 0 ? (
+            <div className="mt-3 max-h-72 overflow-y-auto overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 text-xs text-slate-500">
+                    <th className="py-2 pr-4 font-medium">Sumber Berita</th>
+                    <th className="py-2 pr-4 font-medium">Status</th>
+                    <th className="py-2 pr-4 font-medium text-right">Ditemukan</th>
+                    <th className="py-2 pr-4 font-medium text-right">Baru Disimpan</th>
+                    <th className="py-2 pr-4 font-medium text-right">Duplikat</th>
+                    <th className="py-2 font-medium text-right">Error</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {metrics.newsMetrics.newsPerSource.map((src) => (
+                    <tr key={src.sourceName} className="hover:bg-slate-50">
+                      <td className="py-2 pr-4 font-medium text-slate-900 whitespace-nowrap">{src.sourceName}</td>
+                      <td className="py-2 pr-4 text-xs text-slate-600">{src.isActive ? 'Aktif' : 'Nonaktif'}</td>
+                      <td className="py-2 pr-4 text-right font-mono-num text-slate-700">{fmt(src.foundCount)}</td>
+                      <td className="py-2 pr-4 text-right font-mono-num font-semibold text-emerald-700">
+                        {fmt(src.savedCount)}
+                      </td>
+                      <td className="py-2 pr-4 text-right font-mono-num text-amber-700">{fmt(src.duplicateCount)}</td>
+                      <td className="py-2 text-right font-mono-num text-red-700">{fmt(src.errorCount)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="mt-3 text-sm text-slate-500">Belum ada sumber berita terdata pada sesi ini.</p>
+          )}
+        </div>
       </section>
 
       <section className="bg-white border border-slate-200 rounded-lg p-6">

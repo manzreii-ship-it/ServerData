@@ -24,6 +24,7 @@ import {
   deleteErrorLog,
   ensureUserWorkspace,
   fetchDashboardMetrics,
+  type DashboardMetricsData,
   getCheckpointForJob,
   getSettings,
   listDuplicateLogs,
@@ -82,7 +83,7 @@ function WorkspaceShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
-  const [metrics, setMetrics] = useState({
+  const [metrics, setMetrics] = useState<DashboardMetricsData>({
     totalSaved: 0,
     totalArticles: 0,
     totalJournals: 0,
@@ -90,6 +91,16 @@ function WorkspaceShell() {
     totalDuplicates: 0,
     activeSources: 0,
     errorSources: 0,
+    newsMetrics: {
+      newsFound: 0,
+      newsSaved: 0,
+      newsDuplicates: 0,
+      newsFailed: 0,
+      newsActiveSources: 0,
+      newsErrorSources: 0,
+      newsPagesProcessed: 0,
+      newsPerSource: [],
+    },
   });
   const [sources, setSources] = useState<SourceEntry[]>([]);
   const [jobs, setJobs] = useState<CollectionJob[]>([]);
