@@ -1,9 +1,25 @@
+import json
 from typing import Any
-import requests
+try:
+    import requests
+except ImportError:
+    requests = None  # type: ignore[assignment]
 from config.settings import DEFAULT_SETTINGS
-from collectors.rss_collector import fetch_rss_items
+from collectors.rss_collector import fetch_rss_paginated
 from collectors.sitemap_collector import fetch_sitemap_items
 from utils.helpers import normalize_whitespace
+
+
+def _parse_api_cursor(cursor: str) -> tuple[int, int]:
+    if cursor.startswith("{"):
+        try:
+            d = json.loads(cursor)
+            return int(d.get("kw_idx", 0)), int(d.get("page", 1))
+        except Exception:
+            pass
+    if cursor.isdigit():
+        return 0, int(cursor)
+    return 0, 1
 
 
 def fetch_articles(
@@ -18,22 +34,25 @@ def fetch_articles(
     name = source["name"]
 
     if source_type == "RSS":
-        items = fetch_rss_items(url, name, "ARTICLE", keywords=keywords, timeout=timeout)
-        return items[:limit], "done", True
+        return fetch_rss_paginated(url, name, "ARTICLE", keywords=keywords, cursor=cursor, limit=limit, timeout=timeout)
 
     if source_type == "SITEMAP":
         items = fetch_sitemap_items(url, name, "ARTICLE", keywords=keywords, limit=limit, timeout=timeout)
         return items, "done", True
 
     headers = {"User-Agent": DEFAULT_SETTINGS["user_agent"]}
-    page = int(cursor) if cursor.isdigit() else 1
-    query = keywords[0] if keywords else "technology"
+    kw_list = [k.strip() for k in keywords if k.strip() and k.strip() != "*"] or ["technology"]
+    kw_idx, page = _parse_api_cursor(cursor)
+    if kw_idx >= len(kw_list):
+        kw_idx = 0
+    query = kw_list[kw_idx]
     results: list[dict[str, Any]] = []
 
     if "dev.to" in url:
         params = {"per_page": min(limit, 50), "page": page}
-        if keywords:
-            params["tag"] = query.lower().split()[0]
+        tag = "".join(ch for ch in query.lower().split()[0] if ch.isalnum())
+        if tag:
+            params["tag"] = tag
         resp = requests.get(url, params=params, headers=headers, timeout=timeout)
         resp.raise_for_status()
         data = resp.json()
@@ -51,10 +70,13 @@ def fetch_articles(
                 "author": normalize_whitespace((row.get("user") or {}).get("name")),
                 "published_at": str(row.get("published_at") or ""),
                 "language": "en",
-                "keywords": row.get("tag_list") or keywords[:5],
+                "keywords": row.get("tag_list") or [query],
             })
-        exhausted = len(data) == 0
-        return results, str(page + 1), exhausted
+        if len(data) == 0:
+            next_kw = kw_idx + 1
+            exhausted = next_kw >= len(kw_list)
+            return results, json.dumps({"kw_idx": 0 if exhausted else next_kw, "page": 1}), exhausted
+        return results, json.dumps({"kw_idx": kw_idx, "page": page + 1}), False
 
     if "hn.algolia.com" in url:
         params = {"query": query, "tags": "story", "hitsPerPage": min(limit, 50), "page": page - 1}
@@ -81,7 +103,11 @@ def fetch_articles(
                 "language": "en",
                 "keywords": [query],
             })
-        return results, str(page + 1), len(hits) == 0
+        if len(hits) == 0:
+            next_kw = kw_idx + 1
+            exhausted = next_kw >= len(kw_list)
+            return results, json.dumps({"kw_idx": 0 if exhausted else next_kw, "page": 1}), exhausted
+        return results, json.dumps({"kw_idx": kw_idx, "page": page + 1}), False
 
     if "wikipedia.org" in url:
         params = {
@@ -114,6 +140,10 @@ def fetch_articles(
                 "language": "en",
                 "keywords": [query],
             })
-        return results, str(page + 1), len(items) == 0
+        if len(items) == 0:
+            next_kw = kw_idx + 1
+            exhausted = next_kw >= len(kw_list)
+            return results, json.dumps({"kw_idx": 0 if exhausted else next_kw, "page": 1}), exhausted
+        return results, json.dumps({"kw_idx": kw_idx, "page": page + 1}), False
 
     return [], "done", True

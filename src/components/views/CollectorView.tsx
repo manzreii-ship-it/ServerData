@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { expandSmartKeywords } from '../../core/keywordEngine.ts';
-import type { BatchEventLog } from '../../core/manualCollectorRunner.ts';
+import type { ActivitySnapshot, BatchEventLog } from '../../core/manualCollectorRunner.ts';
 import type { CollectionCheckpoint, CollectionJob, DataCategory } from '../../core/types.ts';
 
 const TARGET_PRESETS = [1000, 5000, 10000, 25000, 50000, 75000, 100000, 250000, 500000, 1000000];
@@ -11,6 +11,7 @@ interface CollectorViewProps {
   resumableCheckpoint: CollectionCheckpoint | null;
   isRunning: boolean;
   batchLogs: BatchEventLog[];
+  activitySnapshot: ActivitySnapshot | null;
   defaultBatchSize: number;
   onStartCollection: (params: {
     targetCount: number;
@@ -34,6 +35,7 @@ export function CollectorView({
   resumableCheckpoint,
   isRunning,
   batchLogs,
+  activitySnapshot,
   defaultBatchSize,
   onStartCollection,
   onPauseCollection,
@@ -250,59 +252,127 @@ export function CollectorView({
         </div>
       </section>
 
-      {displayJob && (
+      {(isRunning || activitySnapshot || displayJob) && (
         <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-200 pb-4">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">Status Sesi & Checkpoint Permanen</h2>
-              <p className="text-xs text-slate-600 mt-0.5">{displayJob.lastMessage}</p>
+              <div className="text-xs font-semibold tracking-wider uppercase text-sky-700">
+                STATUS: {isRunning ? activitySnapshot?.statusLabel || 'SEDANG MENGAMBIL DATA' : displayJob?.status || 'SELESAI'}
+              </div>
+              <h2 className="mt-1 text-base font-semibold text-slate-900">
+                Indikator Aktivitas Pengambilan & Checkpoint Permanen
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                {displayJob?.lastMessage || 'Menyiapkan pengambilan data manual...'}
+              </p>
             </div>
             <div className="text-xs font-mono-num text-slate-700">
-              {displayJob.status} · Batch #{resumableCheckpoint?.lastBatchNumber || 0}
+              Batch #{activitySnapshot?.batchNumber ?? resumableCheckpoint?.lastBatchNumber ?? 0}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-md">
+              <div className="text-xs text-slate-500">Kategori</div>
+              <div className="mt-1 text-sm font-semibold text-slate-900">
+                {activitySnapshot?.category || displayJob?.categories.join(', ') || '-'}
+              </div>
+            </div>
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-md">
+              <div className="text-xs text-slate-500">Sumber</div>
+              <div className="mt-1 text-sm font-semibold text-slate-900 truncate">
+                {activitySnapshot?.sourceName || displayJob?.activeSourceName || '-'}
+              </div>
+            </div>
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-md">
+              <div className="text-xs text-slate-500">Batch</div>
+              <div className="mt-1 text-sm font-semibold font-mono-num text-slate-900">
+                #{activitySnapshot?.batchNumber ?? resumableCheckpoint?.lastBatchNumber ?? 0}
+              </div>
+            </div>
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-md">
+              <div className="text-xs text-slate-500">Keyword</div>
+              <div className="mt-1 text-sm font-semibold text-slate-900 truncate">
+                {activitySnapshot?.keywordLabel || displayJob?.keywords.slice(0, 3).join(', ') || '-'}
+              </div>
             </div>
           </div>
 
           <div>
-            <div className="flex justify-between text-xs font-mono-num text-slate-700 mb-1.5">
-              <span>Terkumpul Baru: {fmt(displayJob.savedCount)} / {fmt(displayJob.targetCount)}</span>
-              <span>{pct}%</span>
+            <div className="flex flex-wrap justify-between gap-2 text-xs font-mono-num text-slate-700 mb-1.5">
+              <span>
+                Total tersimpan: {fmt(displayJob?.savedCount ?? activitySnapshot?.totalSaved ?? 0)} / Target: {fmt(displayJob?.targetCount ?? activitySnapshot?.targetCount ?? effectiveTarget)}
+              </span>
+              <span>Persentase: {activitySnapshot?.percentage ?? pct}%</span>
             </div>
             <div className="w-full h-2.5 bg-slate-100 rounded-sm overflow-hidden border border-slate-200">
-              <div className="h-full bg-sky-700 transition-all duration-200" style={{ width: `${pct}%` }} />
+              <div
+                className="h-full bg-sky-700 transition-all duration-200"
+                style={{ width: `${activitySnapshot?.percentage ?? pct}%` }}
+              />
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-6 gap-4 pt-3 border-t border-slate-200">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 pt-3 border-t border-slate-200">
             <div>
-              <div className="text-xs text-slate-500">Ditemukan</div>
-              <div className="mt-1 text-base font-semibold font-mono-num text-slate-900">{fmt(displayJob.foundCount)}</div>
+              <div className="text-xs text-slate-500">Jumlah ditemukan</div>
+              <div className="mt-1 text-base font-semibold font-mono-num text-slate-900">
+                {fmt(activitySnapshot?.found ?? displayJob?.foundCount ?? 0)}
+              </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">Baru Disimpan</div>
-              <div className="mt-1 text-base font-semibold font-mono-num text-emerald-700">{fmt(displayJob.savedCount)}</div>
+              <div className="text-xs text-slate-500">Data baru</div>
+              <div className="mt-1 text-base font-semibold font-mono-num text-emerald-700">
+                {fmt(activitySnapshot?.saved ?? displayJob?.savedCount ?? 0)}
+              </div>
             </div>
             <div>
               <div className="text-xs text-slate-500">Duplikat</div>
-              <div className="mt-1 text-base font-semibold font-mono-num text-amber-700">{fmt(displayJob.duplicateCount)}</div>
+              <div className="mt-1 text-base font-semibold font-mono-num text-amber-700">
+                {fmt(activitySnapshot?.duplicate ?? displayJob?.duplicateCount ?? 0)}
+              </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">Tidak Valid</div>
-              <div className="mt-1 text-base font-semibold font-mono-num text-slate-700">{fmt(displayJob.invalidCount)}</div>
+              <div className="text-xs text-slate-500">Data tidak valid</div>
+              <div className="mt-1 text-base font-semibold font-mono-num text-slate-700">
+                {fmt(activitySnapshot?.invalid ?? displayJob?.invalidCount ?? 0)}
+              </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">Gagal / Error</div>
-              <div className="mt-1 text-base font-semibold font-mono-num text-red-700">{fmt(displayJob.errorCount)}</div>
-            </div>
-            <div>
-              <div className="text-xs text-slate-500">Sumber Aktif</div>
-              <div className="mt-1 text-xs font-medium text-slate-800 truncate">{displayJob.activeSourceName || '-'}</div>
+              <div className="text-xs text-slate-500">Error</div>
+              <div className="mt-1 text-base font-semibold font-mono-num text-red-700">
+                {fmt(displayJob?.errorCount ?? activitySnapshot?.error ?? 0)}
+              </div>
             </div>
           </div>
+
+          {displayJob && (
+            <div className="grid grid-cols-3 gap-4 pt-3 border-t border-slate-200 text-xs">
+              <div>
+                <span className="text-slate-500">Artikel Baru: </span>
+                <span className="font-mono-num font-semibold text-slate-900">{fmt(displayJob.articleCount)}</span>
+              </div>
+              <div>
+                <span className="text-slate-500">Jurnal Baru: </span>
+                <span className="font-mono-num font-semibold text-slate-900">{fmt(displayJob.journalCount)}</span>
+              </div>
+              <div>
+                <span className="text-slate-500">Berita Baru: </span>
+                <span className="font-mono-num font-semibold text-slate-900">{fmt(displayJob.newsCount)}</span>
+              </div>
+            </div>
+          )}
+
+          {activitySnapshot?.errorMessage && (
+            <div className="p-3 text-xs text-red-800 bg-red-50 border border-red-200 rounded-md">
+              Error sumber terakhir ({activitySnapshot.sourceName}): {activitySnapshot.errorMessage}
+            </div>
+          )}
         </section>
       )}
 
       <section className="bg-white border border-slate-200 rounded-lg p-6">
-        <h2 className="text-base font-semibold text-slate-900">Log Eksekusi Batch</h2>
+        <h2 className="text-base font-semibold text-slate-900">Log Aktivitas Pengambilan per Sumber</h2>
         {batchLogs.length > 0 ? (
           <div className="mt-4 overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
@@ -314,7 +384,8 @@ export function CollectorView({
                   <th className="py-2 pr-3 font-medium text-right">Ditemukan</th>
                   <th className="py-2 pr-3 font-medium text-right">Baru</th>
                   <th className="py-2 pr-3 font-medium text-right">Duplikat</th>
-                  <th className="py-2 font-medium text-right">Tidak Valid</th>
+                  <th className="py-2 pr-3 font-medium text-right">Tidak Valid</th>
+                  <th className="py-2 font-medium">Catatan</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -326,7 +397,10 @@ export function CollectorView({
                     <td className="py-2 pr-3 text-right font-mono-num text-slate-700">{b.found}</td>
                     <td className="py-2 pr-3 text-right font-mono-num font-medium text-emerald-700">{b.saved}</td>
                     <td className="py-2 pr-3 text-right font-mono-num text-amber-700">{b.duplicate}</td>
-                    <td className="py-2 text-right font-mono-num text-slate-600">{b.invalid}</td>
+                    <td className="py-2 pr-3 text-right font-mono-num text-slate-600">{b.invalid}</td>
+                    <td className={`py-2 text-xs max-w-xs truncate ${b.error > 0 ? 'text-red-700 font-medium' : 'text-slate-500'}`}>
+                      {b.message}
+                    </td>
                   </tr>
                 ))}
               </tbody>

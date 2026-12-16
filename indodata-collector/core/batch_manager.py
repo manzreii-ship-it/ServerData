@@ -1,5 +1,6 @@
 import time
 from typing import Any, Callable
+from collectors.source_manager import interleave_sources_by_category
 from core.checkpoint import CheckpointState
 from core.deduplication import MultiLayerDeduplicator
 from core.progress import TargetProgress
@@ -71,7 +72,6 @@ class BatchManager:
 
             inserted_id = self.repo.insert_collected_record(enriched)
             if inserted_id is None:
-                # Caught by PostgreSQL UNIQUE constraint ON CONFLICT DO NOTHING
                 duplicate_count += 1
                 self.repo.log_duplicate(
                     job_id=job_id,
@@ -146,24 +146,27 @@ class BatchManager:
         checkpoint: CheckpointState,
         should_continue: Callable[[], str],
         on_batch_update: Callable[[TargetProgress, dict[str, Any]], None] | None = None,
+        on_before_source: Callable[[dict[str, Any], int], None] | None = None,
     ) -> str:
         """
-        Executes manual collection synchronously batch-by-batch while user keeps it active.
-        Stops gracefully on target reached, sources exhausted, pause/stop signal, or hosting timeout budget.
+        Executes manual collection synchronously batch-by-batch with round-robin category rotation
+        (ARTICLE -> JOURNAL -> NEWS) and real-time activity callbacks.
         """
         start_ts = time.monotonic()
         recent_rows = self.repo.get_recent_titles_for_similarity(limit=300)
         self.deduplicator.warm_recent_titles(recent_rows)
 
-        sources = [
+        raw_sources = [
             s for s in self.repo.list_sources(active_only=True)
             if s["category"] in categories
         ]
+        sources = interleave_sources_by_category(raw_sources)
         if not sources:
             self.repo.update_job_status(job_id, "STOPPED", last_message="Tidak ada sumber aktif untuk kategori yang dipilih.")
             return "STOPPED"
 
         exhausted_sources: set[str] = set()
+        failed_sources: dict[str, str] = {}
         idx = checkpoint.last_source_index % len(sources)
 
         while checkpoint.saved_total < target_count:
@@ -184,10 +187,12 @@ class BatchManager:
                 return "PAUSED"
 
             if len(exhausted_sources) >= len(sources):
+                rss_errors = [f"{k}: {v}" for k, v in failed_sources.items()]
+                reason_summary = f" Penyebab kegagalan sumber: {'; '.join(rss_errors[:4])}" if rss_errors else ""
                 self.repo.update_job_status(
                     job_id,
                     "STOPPED",
-                    last_message=f"Seluruh sumber tersedia telah habis. Terkumpul {checkpoint.saved_total} dari target {target_count}.",
+                    last_message=f"Seluruh sumber tersedia telah diperiksa. Terkumpul {checkpoint.saved_total} dari target {target_count}.{reason_summary}",
                 )
                 return "STOPPED"
 
@@ -198,6 +203,10 @@ class BatchManager:
             if src["name"] in exhausted_sources:
                 continue
 
+            next_batch_num = checkpoint.last_batch_number + 1
+            if on_before_source:
+                on_before_source(src, next_batch_num)
+
             cursor = checkpoint.source_cursors.get(src["name"], src.get("last_cursor") or "")
             try:
                 raw_items, next_cursor, exhausted = self.source_manager.fetch_from_source(
@@ -207,7 +216,7 @@ class BatchManager:
                     limit=min(batch_size, max(20, target_count - checkpoint.saved_total)),
                 )
                 checkpoint.source_cursors[src["name"]] = next_cursor
-                if exhausted or not raw_items:
+                if exhausted:
                     exhausted_sources.add(src["name"])
 
                 stats, checkpoint = self.process_single_batch(
@@ -229,12 +238,39 @@ class BatchManager:
                         invalid_total=checkpoint.invalid_total,
                         error_total=checkpoint.error_total,
                     )
-                    on_batch_update(prog, {"source": src["name"], **stats})
+                    on_batch_update(prog, {"source": src["name"], "category": src["category"], "error": 0, **stats})
             except Exception as exc:
                 checkpoint.error_total += 1
+                err_msg = str(exc)[:500]
+                failed_sources[src["name"]] = err_msg
                 exhausted_sources.add(src["name"])
-                self.repo.log_error(job_id=job_id, source_name=src["name"], url=src["url"], error_message=str(exc))
-                self.repo.update_source_stats(source_name=src["name"], err_delta=1, last_error=str(exc)[:500])
+                self.repo.log_error(job_id=job_id, source_name=src["name"], url=src["url"], error_message=err_msg)
+                self.repo.update_source_stats(source_name=src["name"], err_delta=1, last_error=err_msg)
+                if on_batch_update:
+                    prog = TargetProgress(
+                        target=target_count,
+                        saved_total=checkpoint.saved_total,
+                        article_saved=checkpoint.article_total,
+                        journal_saved=checkpoint.journal_total,
+                        news_saved=checkpoint.news_total,
+                        duplicate_total=checkpoint.duplicate_total,
+                        invalid_total=checkpoint.invalid_total,
+                        error_total=checkpoint.error_total,
+                    )
+                    on_batch_update(
+                        prog,
+                        {
+                            "source": src["name"],
+                            "category": src["category"],
+                            "batch_number": next_batch_num,
+                            "found": 0,
+                            "saved": 0,
+                            "duplicate": 0,
+                            "invalid": 0,
+                            "error": 1,
+                            "error_message": err_msg,
+                        },
+                    )
 
         self.repo.update_job_status(job_id, "COMPLETED", last_message="Target pengambilan berhasil tercapai.")
         return "COMPLETED"

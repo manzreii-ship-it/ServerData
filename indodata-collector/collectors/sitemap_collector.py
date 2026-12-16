@@ -1,7 +1,13 @@
 from typing import Any
 from xml.etree import ElementTree as ET
-import requests
-from bs4 import BeautifulSoup
+try:
+    import requests
+except ImportError:
+    requests = None  # type: ignore[assignment]
+try:
+    from bs4 import BeautifulSoup
+except ImportError:
+    BeautifulSoup = None  # type: ignore[assignment]
 from config.settings import DEFAULT_SETTINGS
 from utils.helpers import normalize_whitespace
 

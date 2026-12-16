@@ -9,6 +9,7 @@ DEFAULT_SOURCES = [
     ("Semantic Scholar Papers", "JOURNAL", "API", "https://api.semanticscholar.org/graph/v1/paper/search"),
     ("arXiv Computer Science RSS", "JOURNAL", "RSS", "https://rss.arxiv.org/rss/cs"),
     ("Antara News Terkini", "NEWS", "RSS", "https://www.antaranews.com/rss/terkini.xml"),
+    ("Antara News Dunia", "NEWS", "RSS", "https://www.antaranews.com/rss/dunia.xml"),
     ("Tempo Nasional RSS", "NEWS", "RSS", "https://rss.tempo.co/nasional"),
     ("Republika Online RSS", "NEWS", "RSS", "https://www.republika.co.id/rss"),
     ("BBC World News RSS", "NEWS", "RSS", "https://feeds.bbci.co.uk/news/world/rss.xml"),

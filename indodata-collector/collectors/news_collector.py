@@ -1,7 +1,11 @@
+import json
 from typing import Any
-import requests
+try:
+    import requests
+except ImportError:
+    requests = None  # type: ignore[assignment]
 from config.settings import DEFAULT_SETTINGS
-from collectors.rss_collector import fetch_rss_items
+from collectors.rss_collector import fetch_rss_paginated
 from collectors.sitemap_collector import fetch_sitemap_items
 from utils.helpers import normalize_whitespace
 
@@ -18,8 +22,15 @@ def fetch_news(
     name = source["name"]
 
     if source_type == "RSS":
-        items = fetch_rss_items(url, name, "NEWS", keywords=keywords, timeout=timeout)
-        return items[:limit], "done", True
+        return fetch_rss_paginated(
+            url=url,
+            source_name=name,
+            category="NEWS",
+            keywords=keywords,
+            cursor=cursor,
+            limit=limit,
+            timeout=timeout,
+        )
 
     if source_type == "SITEMAP":
         items = fetch_sitemap_items(url, name, "NEWS", keywords=keywords, limit=limit, timeout=timeout)
@@ -27,15 +38,26 @@ def fetch_news(
 
     if "gdeltproject.org" in url:
         headers = {"User-Agent": DEFAULT_SETTINGS["user_agent"]}
-        query = keywords[0] if keywords else "world"
+        kw_list = [k.strip() for k in keywords if k.strip() and k.strip() != "*"] or ["world"]
+        # Rotate across keyword chunks of 4 OR-clauses so all keywords are queried, never just keywords[0]
+        try:
+            state = json.loads(cursor) if cursor.startswith("{") else {}
+        except Exception:
+            state = {}
+        kw_idx = int(state.get("kw_idx", 0))
+        chunk = kw_list[kw_idx: kw_idx + 4]
+        if not chunk:
+            return [], json.dumps({"kw_idx": 0}), True
+
+        query_expr = "(" + " OR ".join(f'"{k}"' if " " in k else k for k in chunk) + ")"
         params = {
-            "query": query,
+            "query": query_expr,
             "mode": "ArtList",
             "maxrecords": min(limit, 50),
             "format": "json",
             "sort": "DateDesc",
         }
-        resp = requests.get(url, params=params, headers=headers, timeout=timeout)
+        resp = requests.get(url, params=params, headers=headers, timeout=max(timeout, 20))
         resp.raise_for_status()
         articles = resp.json().get("articles", [])
         results: list[dict[str, Any]] = []
@@ -57,8 +79,10 @@ def fetch_news(
                 "author": normalize_whitespace(row.get("domain")),
                 "published_at": str(row.get("seendate") or "")[:10],
                 "language": str(row.get("language") or "en").lower()[:10],
-                "keywords": [query],
+                "keywords": chunk,
             })
-        return results, "done", True
+        next_kw_idx = kw_idx + 4
+        exhausted = next_kw_idx >= len(kw_list)
+        return results, json.dumps({"kw_idx": 0 if exhausted else next_kw_idx}), exhausted
 
     return [], "done", True

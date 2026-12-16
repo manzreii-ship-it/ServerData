@@ -7,8 +7,8 @@ import { XMLParser } from 'fast-xml-parser';
 import * as cheerio from 'cheerio';
 
 const PORT = 3000;
-const USER_AGENT = 'IndoDataCollector/1.0 (+https://github.com/indodata-collector; research-crawler)';
-const REQUEST_TIMEOUT_MS = 15000;
+const USER_AGENT = 'Mozilla/5.0 (compatible; IndoDataCollector/1.0; +https://github.com/indodata-collector)';
+const REQUEST_TIMEOUT_MS = 18000;
 
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
@@ -182,17 +182,57 @@ async function fetchTextWithTimeout(url: string): Promise<string> {
 }
 
 function extractRssEntries(xmlText: string): Array<Record<string, unknown>> {
-  const parsed = xmlParser.parse(xmlText) as Record<string, unknown>;
-  const rss = parsed.rss as Record<string, unknown> | undefined;
-  const channel = rss?.channel as Record<string, unknown> | undefined;
-  if (channel?.item) {
-    return Array.isArray(channel.item) ? channel.item : [channel.item as Record<string, unknown>];
+  try {
+    const parsed = xmlParser.parse(xmlText) as Record<string, unknown>;
+    const rss = parsed.rss as Record<string, unknown> | undefined;
+    const channel = rss?.channel as Record<string, unknown> | undefined;
+    if (channel?.item) {
+      return Array.isArray(channel.item) ? channel.item : [channel.item as Record<string, unknown>];
+    }
+    const feed = parsed.feed as Record<string, unknown> | undefined;
+    if (feed?.entry) {
+      return Array.isArray(feed.entry) ? feed.entry : [feed.entry as Record<string, unknown>];
+    }
+  } catch {
+    // Fallback to tolerant cheerio XML parser if feed XML has malformed attributes or truncated tail
   }
-  const feed = parsed.feed as Record<string, unknown> | undefined;
-  if (feed?.entry) {
-    return Array.isArray(feed.entry) ? feed.entry : [feed.entry as Record<string, unknown>];
+
+  const $ = cheerio.load(xmlText, { xmlMode: true });
+  const fallbackEntries: Array<Record<string, unknown>> = [];
+  $('item').each((_idx, el) => {
+    const node = $(el);
+    const categories = node
+      .find('category')
+      .map((_i, c) => $(c).text().trim())
+      .get()
+      .filter(Boolean);
+    fallbackEntries.push({
+      title: node.find('title').first().text(),
+      link: node.find('link').first().text(),
+      guid: node.find('guid').first().text(),
+      description: node.find('description').first().text(),
+      'content:encoded': node.find('content\\:encoded').first().text(),
+      pubDate: node.find('pubDate').first().text(),
+      author: node.find('author').first().text() || node.find('dc\\:creator').first().text(),
+      category: categories,
+    });
+  });
+  if (fallbackEntries.length === 0) {
+    $('entry').each((_idx, el) => {
+      const node = $(el);
+      const linkHref = node.find('link[rel="alternate"]').attr('href') || node.find('link').first().attr('href') || node.find('link').first().text();
+      fallbackEntries.push({
+        title: node.find('title').first().text(),
+        link: linkHref,
+        id: node.find('id').first().text(),
+        summary: node.find('summary').first().text(),
+        content: node.find('content').first().text(),
+        published: node.find('published').first().text() || node.find('updated').first().text(),
+        author: node.find('author > name').first().text() || node.find('author').first().text(),
+      });
+    });
   }
-  return [];
+  return fallbackEntries;
 }
 
 function extractLinkValue(linkField: unknown): string {
@@ -205,6 +245,107 @@ function extractLinkValue(linkField: unknown): string {
   if (typeof linkField === 'object') {
     const obj = linkField as Record<string, unknown>;
     return String(obj['@_href'] || obj['#text'] || '').trim();
+  }
+  return '';
+}
+
+interface RssCursorState {
+  offset: number;
+  lastGuid: string;
+  lastUrl: string;
+  seenGuids: string[];
+}
+
+function parseRssCursor(cursor: string): RssCursorState {
+  if (!cursor || cursor === 'done' || cursor === 'error') {
+    return { offset: 0, lastGuid: '', lastUrl: '', seenGuids: [] };
+  }
+  try {
+    const parsed = JSON.parse(cursor) as Partial<RssCursorState>;
+    if (parsed && typeof parsed === 'object') {
+      return {
+        offset: Number.isFinite(Number(parsed.offset)) ? Math.max(0, Number(parsed.offset)) : 0,
+        lastGuid: typeof parsed.lastGuid === 'string' ? parsed.lastGuid : '',
+        lastUrl: typeof parsed.lastUrl === 'string' ? parsed.lastUrl : '',
+        seenGuids: Array.isArray(parsed.seenGuids) ? parsed.seenGuids.map(String).slice(-12) : [],
+      };
+    }
+  } catch {
+    // ignore malformed cursor
+  }
+  if (/^\d+$/.test(cursor)) {
+    return { offset: Number(cursor), lastGuid: '', lastUrl: '', seenGuids: [] };
+  }
+  return { offset: 0, lastGuid: '', lastUrl: '', seenGuids: [] };
+}
+
+function serializeRssCursor(state: RssCursorState): string {
+  const payload = {
+    offset: state.offset,
+    lastGuid: state.lastGuid.slice(0, 80),
+    lastUrl: state.lastUrl.slice(0, 120),
+    seenGuids: state.seenGuids.map((g) => g.slice(0, 50)).slice(-6),
+  };
+  let encoded = JSON.stringify(payload);
+  while (encoded.length > 480 && payload.seenGuids.length > 0) {
+    payload.seenGuids.shift();
+    encoded = JSON.stringify(payload);
+  }
+  if (encoded.length > 480) {
+    encoded = JSON.stringify({
+      offset: payload.offset,
+      lastGuid: payload.lastGuid.slice(0, 60),
+      lastUrl: '',
+      seenGuids: [],
+    });
+  }
+  return encoded.slice(0, 500);
+}
+
+interface ApiCursorState {
+  kwIdx: number;
+  pos: number;
+}
+
+function parseApiCursor(cursor: string, defaultPos: number): ApiCursorState {
+  if (!cursor || cursor === 'done' || cursor === 'error') {
+    return { kwIdx: 0, pos: defaultPos };
+  }
+  try {
+    const parsed = JSON.parse(cursor) as Partial<ApiCursorState>;
+    if (parsed && typeof parsed === 'object' && ('kwIdx' in parsed || 'pos' in parsed)) {
+      return {
+        kwIdx: Math.max(0, Number(parsed.kwIdx) || 0),
+        pos: Math.max(defaultPos, Number(parsed.pos) || defaultPos),
+      };
+    }
+  } catch {
+    // ignore legacy numeric cursor
+  }
+  if (/^\d+$/.test(cursor)) {
+    return { kwIdx: 0, pos: Math.max(defaultPos, Number(cursor)) };
+  }
+  return { kwIdx: 0, pos: defaultPos };
+}
+
+function matchesKeyword(haystack: string, kw: string): boolean {
+  if (!kw) return false;
+  if (kw.length <= 4 && !kw.includes(' ')) {
+    const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'i').test(haystack);
+  }
+  return haystack.includes(kw);
+}
+
+function extractCategoriesText(catField: unknown): string {
+  if (!catField) return '';
+  if (typeof catField === 'string') return catField;
+  if (Array.isArray(catField)) {
+    return catField.map((c) => extractCategoriesText(c)).filter(Boolean).join(' ');
+  }
+  if (typeof catField === 'object') {
+    const obj = catField as Record<string, unknown>;
+    return cleanText(obj['@_term'] || obj['#text'] || '');
   }
   return '';
 }
@@ -227,38 +368,75 @@ async function scrapeSource(params: {
     }
   }
 
-  const query = params.keywords[0] || 'world';
-  const kwLower = params.keywords.map((k) => k.toLowerCase()).filter(Boolean);
+  const kwList = params.keywords.map((k) => k.trim()).filter((k) => k.length > 0 && k !== '*');
+  const effectiveKeywords = kwList.length > 0 ? kwList : ['world'];
+  const kwLower = kwList.map((k) => k.toLowerCase());
   const limit = Math.min(Math.max(params.limit || 25, 1), 50);
 
   if (params.sourceType === 'RSS') {
     const xmlText = await fetchTextWithTimeout(parsedUrl.toString());
     const entries = extractRssEntries(xmlText);
+    if (entries.length === 0) {
+      return {
+        items: [],
+        nextCursor: serializeRssCursor({ offset: 0, lastGuid: '', lastUrl: '', seenGuids: [] }),
+        exhausted: true,
+      };
+    }
+
+    const state = parseRssCursor(params.cursor);
+    let offset = state.offset >= entries.length ? 0 : state.offset;
+    const seenSet = new Set(state.seenGuids);
+    const seenList = [...state.seenGuids];
+    let lastGuid = state.lastGuid;
+    let lastUrl = state.lastUrl;
+
     const items: ScrapedItem[] = [];
     const isIndoSource = /antara|tempo|republika|cnnindonesia|kompas|detik/i.test(params.name + params.url);
 
-    for (const entry of entries) {
+    let idx = offset;
+    while (idx < entries.length && items.length < limit) {
+      const entry = entries[idx];
+      idx += 1;
+
       const rawTitle = typeof entry.title === 'object' && entry.title ? (entry.title as Record<string, unknown>)['#text'] : entry.title;
       const title = cleanText(rawTitle);
       const link = extractLinkValue(entry.link);
       const rawId = typeof entry.id === 'object' && entry.id ? (entry.id as Record<string, unknown>)['#text'] : entry.id;
       const rawGuid = typeof entry.guid === 'object' && entry.guid ? (entry.guid as Record<string, unknown>)['#text'] : entry.guid;
       const guid = cleanText(rawGuid || rawId || link);
-      const rawDesc = entry.description || entry.summary || entry.content;
+      if (!title || (!link && !guid)) continue;
+
+      const dedupToken = (guid || link).slice(-50);
+      if ((guid && seenSet.has(guid)) || (dedupToken && seenSet.has(dedupToken)) || (link && seenSet.has(link))) {
+        continue;
+      }
+
+      const rawDesc = entry.description || entry.summary || entry['content:encoded'] || entry.content;
       const descText = cleanText(
         typeof rawDesc === 'object' && rawDesc ? (rawDesc as Record<string, unknown>)['#text'] : rawDesc,
       );
+      const catsText = extractCategoriesText(entry.category);
       const pub = cleanText(entry.pubDate || entry.published || entry.updated || '');
       const rawAuthor = entry.author || entry['dc:creator'];
       const author = cleanText(
         typeof rawAuthor === 'object' && rawAuthor ? (rawAuthor as Record<string, unknown>).name || (rawAuthor as Record<string, unknown>)['#text'] : rawAuthor,
       );
 
-      if (!title || (!link && !guid)) continue;
-      if (kwLower.length > 0) {
-        const hay = `${title} ${descText}`.toLowerCase();
-        if (!kwLower.some((kw) => hay.includes(kw))) continue;
+      const hay = `${title} ${descText} ${catsText} ${link}`.toLowerCase();
+      const matchedKws = kwLower.filter((kw) => matchesKeyword(hay, kw));
+
+      if (dedupToken) {
+        seenSet.add(dedupToken);
+        seenList.push(dedupToken);
       }
+
+      if (kwLower.length > 0 && matchedKws.length === 0) {
+        continue;
+      }
+
+      if (guid) lastGuid = guid;
+      if (link) lastUrl = link;
 
       items.push({
         title,
@@ -273,11 +451,18 @@ async function scrapeSource(params: {
         author,
         publishedAt: pub,
         language: isIndoSource ? 'id' : 'en',
-        keywords: kwLower.filter((k) => `${title} ${descText}`.toLowerCase().includes(k)).slice(0, 10),
+        keywords: matchedKws.length > 0 ? matchedKws.slice(0, 10) : effectiveKeywords.slice(0, 5),
       });
-      if (items.length >= limit) break;
     }
-    return { items, nextCursor: 'done', exhausted: true };
+
+    const exhausted = idx >= entries.length;
+    const nextCursor = serializeRssCursor({
+      offset: exhausted ? 0 : idx,
+      lastGuid,
+      lastUrl,
+      seenGuids: seenList,
+    });
+    return { items, nextCursor, exhausted };
   }
 
   if (params.sourceType === 'SITEMAP') {
@@ -326,12 +511,13 @@ async function scrapeSource(params: {
     return { items, nextCursor: 'done', exhausted: true };
   }
 
-  // API sources
+  // API sources with keyword rotation cursor { kwIdx, pos }
   const lowerUrl = parsedUrl.toString().toLowerCase();
 
   if (lowerUrl.includes('api.crossref.org')) {
-    const offset = /^\d+$/.test(params.cursor) ? Number(params.cursor) : 0;
-    const apiUrl = `${parsedUrl.origin}${parsedUrl.pathname}?query=${encodeURIComponent(query)}&rows=${limit}&offset=${offset}`;
+    const state = parseApiCursor(params.cursor, 0);
+    const query = effectiveKeywords[state.kwIdx % effectiveKeywords.length];
+    const apiUrl = `${parsedUrl.origin}${parsedUrl.pathname}?query=${encodeURIComponent(query)}&rows=${limit}&offset=${state.pos}`;
     const { data } = await fetchJsonWithTimeout(apiUrl);
     const msg = (data as Record<string, unknown>).message as Record<string, unknown> | undefined;
     const rawItems = Array.isArray(msg?.items) ? (msg.items as Array<Record<string, unknown>>) : [];
@@ -370,12 +556,16 @@ async function scrapeSource(params: {
         keywords: Array.isArray(row.subject) ? row.subject.slice(0, 8).map(String) : [query],
       });
     }
-    return { items, nextCursor: String(offset + rawItems.length), exhausted: rawItems.length === 0 };
+    const nextKwIdx = rawItems.length < limit ? state.kwIdx + 1 : state.kwIdx;
+    const nextPos = rawItems.length < limit ? 0 : state.pos + rawItems.length;
+    const exhausted = nextKwIdx >= effectiveKeywords.length;
+    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted };
   }
 
   if (lowerUrl.includes('api.openalex.org')) {
-    const page = /^\d+$/.test(params.cursor) ? Number(params.cursor) : 1;
-    const apiUrl = `${parsedUrl.origin}${parsedUrl.pathname}?search=${encodeURIComponent(query)}&per-page=${limit}&page=${page}`;
+    const state = parseApiCursor(params.cursor, 1);
+    const query = effectiveKeywords[state.kwIdx % effectiveKeywords.length];
+    const apiUrl = `${parsedUrl.origin}${parsedUrl.pathname}?search=${encodeURIComponent(query)}&per-page=${limit}&page=${state.pos}`;
     const { data } = await fetchJsonWithTimeout(apiUrl);
     const rawItems = Array.isArray((data as Record<string, unknown>).results)
       ? ((data as Record<string, unknown>).results as Array<Record<string, unknown>>)
@@ -418,13 +608,17 @@ async function scrapeSource(params: {
           : [query],
       });
     }
-    return { items, nextCursor: String(page + 1), exhausted: rawItems.length === 0 };
+    const nextKwIdx = rawItems.length < limit ? state.kwIdx + 1 : state.kwIdx;
+    const nextPos = rawItems.length < limit ? 1 : state.pos + 1;
+    const exhausted = nextKwIdx >= effectiveKeywords.length;
+    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted };
   }
 
   if (lowerUrl.includes('doaj.org')) {
-    const page = /^\d+$/.test(params.cursor) ? Number(params.cursor) : 1;
+    const state = parseApiCursor(params.cursor, 1);
+    const query = effectiveKeywords[state.kwIdx % effectiveKeywords.length];
     const base = parsedUrl.toString().replace(/\/+$/, '');
-    const apiUrl = `${base}/${encodeURIComponent(query)}?page=${page}&pageSize=${limit}`;
+    const apiUrl = `${base}/${encodeURIComponent(query)}?page=${state.pos}&pageSize=${limit}`;
     const { data } = await fetchJsonWithTimeout(apiUrl);
     const rawItems = Array.isArray((data as Record<string, unknown>).results)
       ? ((data as Record<string, unknown>).results as Array<Record<string, unknown>>)
@@ -462,12 +656,16 @@ async function scrapeSource(params: {
         keywords: Array.isArray(bib.keywords) ? bib.keywords.slice(0, 8).map(String) : [query],
       });
     }
-    return { items, nextCursor: String(page + 1), exhausted: rawItems.length === 0 };
+    const nextKwIdx = rawItems.length < limit ? state.kwIdx + 1 : state.kwIdx;
+    const nextPos = rawItems.length < limit ? 1 : state.pos + 1;
+    const exhausted = nextKwIdx >= effectiveKeywords.length;
+    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted };
   }
 
   if (lowerUrl.includes('semanticscholar.org')) {
-    const offset = /^\d+$/.test(params.cursor) ? Number(params.cursor) : 0;
-    const apiUrl = `${parsedUrl.origin}${parsedUrl.pathname}?query=${encodeURIComponent(query)}&offset=${offset}&limit=${limit}&fields=title,abstract,url,year,publicationDate,authors,externalIds`;
+    const state = parseApiCursor(params.cursor, 0);
+    const query = effectiveKeywords[state.kwIdx % effectiveKeywords.length];
+    const apiUrl = `${parsedUrl.origin}${parsedUrl.pathname}?query=${encodeURIComponent(query)}&offset=${state.pos}&limit=${limit}&fields=title,abstract,url,year,publicationDate,authors,externalIds`;
     const { data } = await fetchJsonWithTimeout(apiUrl);
     const rawItems = Array.isArray((data as Record<string, unknown>).data)
       ? ((data as Record<string, unknown>).data as Array<Record<string, unknown>>)
@@ -503,13 +701,17 @@ async function scrapeSource(params: {
         keywords: [query],
       });
     }
-    return { items, nextCursor: String(offset + rawItems.length), exhausted: rawItems.length === 0 };
+    const nextKwIdx = rawItems.length < limit ? state.kwIdx + 1 : state.kwIdx;
+    const nextPos = rawItems.length < limit ? 0 : state.pos + rawItems.length;
+    const exhausted = nextKwIdx >= effectiveKeywords.length;
+    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted };
   }
 
   if (lowerUrl.includes('dev.to')) {
-    const page = /^\d+$/.test(params.cursor) ? Number(params.cursor) : 1;
+    const state = parseApiCursor(params.cursor, 1);
+    const query = effectiveKeywords[state.kwIdx % effectiveKeywords.length];
     const tag = query.toLowerCase().split(/\s+/)[0].replace(/[^a-z0-9]/g, '');
-    const apiUrl = `${parsedUrl.origin}${parsedUrl.pathname}?per_page=${limit}&page=${page}${tag ? `&tag=${encodeURIComponent(tag)}` : ''}`;
+    const apiUrl = `${parsedUrl.origin}${parsedUrl.pathname}?per_page=${limit}&page=${state.pos}${tag ? `&tag=${encodeURIComponent(tag)}` : ''}`;
     const { data } = await fetchJsonWithTimeout(apiUrl);
     const rawItems = Array.isArray(data) ? (data as Array<Record<string, unknown>>) : [];
     const items: ScrapedItem[] = rawItems.map((row) => ({
@@ -527,12 +729,16 @@ async function scrapeSource(params: {
       language: 'en',
       keywords: Array.isArray(row.tag_list) ? row.tag_list.slice(0, 8).map(String) : [query],
     }));
-    return { items, nextCursor: String(page + 1), exhausted: rawItems.length === 0 };
+    const nextKwIdx = rawItems.length < limit ? state.kwIdx + 1 : state.kwIdx;
+    const nextPos = rawItems.length < limit ? 1 : state.pos + 1;
+    const exhausted = nextKwIdx >= effectiveKeywords.length;
+    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted };
   }
 
   if (lowerUrl.includes('hn.algolia.com')) {
-    const page = /^\d+$/.test(params.cursor) ? Number(params.cursor) : 0;
-    const apiUrl = `${parsedUrl.origin}${parsedUrl.pathname}?query=${encodeURIComponent(query)}&tags=story&hitsPerPage=${limit}&page=${page}`;
+    const state = parseApiCursor(params.cursor, 0);
+    const query = effectiveKeywords[state.kwIdx % effectiveKeywords.length];
+    const apiUrl = `${parsedUrl.origin}${parsedUrl.pathname}?query=${encodeURIComponent(query)}&tags=story&hitsPerPage=${limit}&page=${state.pos}`;
     const { data } = await fetchJsonWithTimeout(apiUrl);
     const hits = Array.isArray((data as Record<string, unknown>).hits)
       ? ((data as Record<string, unknown>).hits as Array<Record<string, unknown>>)
@@ -558,12 +764,16 @@ async function scrapeSource(params: {
         keywords: [query],
       });
     }
-    return { items, nextCursor: String(page + 1), exhausted: hits.length === 0 };
+    const nextKwIdx = hits.length < limit ? state.kwIdx + 1 : state.kwIdx;
+    const nextPos = hits.length < limit ? 0 : state.pos + 1;
+    const exhausted = nextKwIdx >= effectiveKeywords.length;
+    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted };
   }
 
   if (lowerUrl.includes('wikipedia.org')) {
-    const offset = /^\d+$/.test(params.cursor) ? Number(params.cursor) : 0;
-    const apiUrl = `${parsedUrl.origin}${parsedUrl.pathname}?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&srlimit=${limit}&sroffset=${offset}`;
+    const state = parseApiCursor(params.cursor, 0);
+    const query = effectiveKeywords[state.kwIdx % effectiveKeywords.length];
+    const apiUrl = `${parsedUrl.origin}${parsedUrl.pathname}?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&srlimit=${limit}&sroffset=${state.pos}`;
     const { data } = await fetchJsonWithTimeout(apiUrl);
     const queryObj = (data as Record<string, unknown>).query as Record<string, unknown> | undefined;
     const hits = Array.isArray(queryObj?.search) ? (queryObj.search as Array<Record<string, unknown>>) : [];
@@ -586,11 +796,20 @@ async function scrapeSource(params: {
         keywords: [query],
       };
     });
-    return { items, nextCursor: String(offset + hits.length), exhausted: hits.length === 0 };
+    const nextKwIdx = hits.length < limit ? state.kwIdx + 1 : state.kwIdx;
+    const nextPos = hits.length < limit ? 0 : state.pos + hits.length;
+    const exhausted = nextKwIdx >= effectiveKeywords.length;
+    return { items, nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: nextPos }), exhausted };
   }
 
   if (lowerUrl.includes('api.gdeltproject.org')) {
-    const apiUrl = `${parsedUrl.origin}${parsedUrl.pathname}?query=${encodeURIComponent(query)}&mode=ArtList&maxrecords=${limit}&format=json&sort=DateDesc`;
+    const state = parseApiCursor(params.cursor, 0);
+    const chunk = effectiveKeywords.slice(state.kwIdx, state.kwIdx + 4);
+    if (chunk.length === 0) {
+      return { items: [], nextCursor: JSON.stringify({ kwIdx: 0, pos: 0 }), exhausted: true };
+    }
+    const queryExpr = `(${chunk.map((k) => (k.includes(' ') ? `"${k}"` : k)).join(' OR ')})`;
+    const apiUrl = `${parsedUrl.origin}${parsedUrl.pathname}?query=${encodeURIComponent(queryExpr)}&mode=ArtList&maxrecords=${limit}&format=json&sort=DateDesc`;
     const { data } = await fetchJsonWithTimeout(apiUrl);
     const articles = Array.isArray((data as Record<string, unknown>).articles)
       ? ((data as Record<string, unknown>).articles as Array<Record<string, unknown>>)
@@ -613,10 +832,16 @@ async function scrapeSource(params: {
         author: cleanText(row.domain),
         publishedAt: String(row.seendate || '').slice(0, 10),
         language: String(row.language || 'en').toLowerCase().slice(0, 10),
-        keywords: [query],
+        keywords: chunk,
       });
     }
-    return { items, nextCursor: 'done', exhausted: true };
+    const nextKwIdx = state.kwIdx + 4;
+    const exhausted = nextKwIdx >= effectiveKeywords.length;
+    return {
+      items,
+      nextCursor: JSON.stringify({ kwIdx: exhausted ? 0 : nextKwIdx, pos: 0 }),
+      exhausted,
+    };
   }
 
   return { items: [], nextCursor: 'done', exhausted: true };
@@ -650,7 +875,7 @@ async function startServer() {
         return;
       }
 
-      const keywords = Array.isArray(body.keywords) ? body.keywords.map(String).slice(0, 15) : ['world'];
+      const keywords = Array.isArray(body.keywords) ? body.keywords.map(String).slice(0, 40) : ['world'];
       const cursor = typeof body.cursor === 'string' ? body.cursor : '';
       const limit = typeof body.limit === 'number' ? body.limit : 25;
       const respectRobotsTxt = body.respectRobotsTxt !== false;

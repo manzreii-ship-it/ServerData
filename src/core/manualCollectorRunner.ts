@@ -13,6 +13,7 @@ import type {
   CollectionCheckpoint,
   CollectionJob,
   CollectorSettings,
+  DataCategory,
   RawScrapedItem,
   SourceEntry,
 } from './types.ts';
@@ -29,7 +30,63 @@ export interface BatchEventLog {
   message: string;
 }
 
+export interface ActivitySnapshot {
+  statusLabel: string;
+  category: string;
+  sourceName: string;
+  batchNumber: number;
+  keywordLabel: string;
+  found: number;
+  saved: number;
+  duplicate: number;
+  invalid: number;
+  error: number;
+  errorMessage: string;
+  totalSaved: number;
+  targetCount: number;
+  percentage: number;
+}
+
 export type ControlSignal = 'RUN' | 'PAUSE' | 'STOP';
+
+export function interleaveSourcesByCategory(sources: SourceEntry[]): SourceEntry[] {
+  const buckets: Record<DataCategory, SourceEntry[]> = {
+    ARTICLE: [],
+    JOURNAL: [],
+    NEWS: [],
+  };
+  const extras: SourceEntry[] = [];
+  for (const s of sources) {
+    if (s.category in buckets) {
+      buckets[s.category].push(s);
+    } else {
+      extras.push(s);
+    }
+  }
+  const order: DataCategory[] = ['ARTICLE', 'JOURNAL', 'NEWS'];
+  const maxLen = Math.max(buckets.ARTICLE.length, buckets.JOURNAL.length, buckets.NEWS.length, 0);
+  const interleaved: SourceEntry[] = [];
+  for (let i = 0; i < maxLen; i += 1) {
+    for (const cat of order) {
+      if (i < buckets[cat].length) {
+        interleaved.push(buckets[cat][i]);
+      }
+    }
+  }
+  return [...interleaved, ...extras];
+}
+
+function getCategoryActivityStatus(category: string): string {
+  if (category === 'NEWS') return 'SEDANG MENGAMBIL BERITA';
+  if (category === 'JOURNAL') return 'SEDANG MENGAMBIL JURNAL';
+  if (category === 'ARTICLE') return 'SEDANG MENGAMBIL ARTIKEL';
+  return 'SEDANG MENGAMBIL DATA';
+}
+
+function calcPct(saved: number, target: number): number {
+  if (target <= 0) return 0;
+  return Math.min(100, Number(((saved / target) * 100).toFixed(1)));
+}
 
 export async function runManualCollectionLoop(params: {
   uid: string;
@@ -40,14 +97,17 @@ export async function runManualCollectionLoop(params: {
   baseKeywordInput: string;
   getControlSignal: () => ControlSignal;
   onProgress: (job: CollectionJob, checkpoint: CollectionCheckpoint, log?: BatchEventLog) => void;
+  onActivityUpdate?: (snapshot: ActivitySnapshot) => void;
 }): Promise<CollectionJob> {
-  const { uid, sources, settings, baseKeywordInput, getControlSignal, onProgress } = params;
+  const { uid, sources, settings, baseKeywordInput, getControlSignal, onProgress, onActivityUpdate } = params;
   let currentJob = { ...params.job };
   let currentCp = { ...params.checkpoint };
 
-  const activeSources = sources.filter(
+  const filteredSources = sources.filter(
     (s) => s.isActive && currentJob.categories.includes(s.category),
   );
+  const activeSources = interleaveSourcesByCategory(filteredSources);
+  const keywordLabel = currentJob.keywords.slice(0, 3).join(', ') || 'world';
 
   if (activeSources.length === 0) {
     const msg = 'Tidak ada sumber aktif untuk kategori yang dipilih.';
@@ -56,6 +116,23 @@ export async function runManualCollectionLoop(params: {
     onProgress(currentJob, currentCp);
     return currentJob;
   }
+
+  onActivityUpdate?.({
+    statusLabel: 'SEDANG MENGAMBIL DATA',
+    category: currentJob.categories.join(', '),
+    sourceName: 'Menyiapkan rotasi sumber...',
+    batchNumber: currentCp.lastBatchNumber + 1,
+    keywordLabel,
+    found: 0,
+    saved: currentJob.savedCount,
+    duplicate: currentJob.duplicateCount,
+    invalid: currentJob.invalidCount,
+    error: currentJob.errorCount,
+    errorMessage: '',
+    totalSaved: currentJob.savedCount,
+    targetCount: currentJob.targetCount,
+    percentage: calcPct(currentJob.savedCount, currentJob.targetCount),
+  });
 
   const recentTitles = await listRecentTitlesForSimilarity(uid);
   const sessionCache = {
@@ -66,6 +143,9 @@ export async function runManualCollectionLoop(params: {
   const sourceList = activeSources.map((s) => ({ ...s }));
   const sourceCursors = new Map<string, string>(sourceList.map((s) => [s.id, s.lastCursor || '']));
   const exhaustedIds = new Set<string>();
+  const failedNewsSources: Array<{ name: string; error: string }> = [];
+  let succeededNewsCount = 0;
+
   let sourceIdx = currentCp.lastSourceIndex % sourceList.length;
   let batchNum = currentCp.lastBatchNumber;
 
@@ -87,7 +167,14 @@ export async function runManualCollectionLoop(params: {
     }
 
     if (exhaustedIds.size >= sourceList.length) {
-      const msg = `Seluruh sumber tersedia telah diperiksa. Terkumpul ${currentJob.savedCount} dari target ${currentJob.targetCount}.`;
+      let msg = `Seluruh sumber tersedia telah diperiksa. Terkumpul ${currentJob.savedCount} dari target ${currentJob.targetCount}.`;
+      if (currentJob.categories.includes('NEWS') && succeededNewsCount === 0 && failedNewsSources.length > 0) {
+        const causes = failedNewsSources
+          .slice(0, 4)
+          .map((f) => `${f.name}: ${f.error}`)
+          .join('; ');
+        msg = `${msg} Semua sumber berita gagal diakses (${causes}).`;
+      }
       await updateJobStatus(uid, currentJob.id, 'STOPPED', msg);
       currentJob = { ...currentJob, status: 'STOPPED', lastMessage: msg };
       onProgress(currentJob, currentCp);
@@ -106,6 +193,23 @@ export async function runManualCollectionLoop(params: {
     const cursor = sourceCursors.get(src.id) || '';
     const remainingTarget = currentJob.targetCount - currentJob.savedCount;
     const fetchLimit = Math.min(currentJob.batchSize, Math.max(20, remainingTarget), 50);
+
+    onActivityUpdate?.({
+      statusLabel: getCategoryActivityStatus(src.category),
+      category: src.category,
+      sourceName: src.name,
+      batchNumber: batchNum,
+      keywordLabel,
+      found: 0,
+      saved: 0,
+      duplicate: 0,
+      invalid: 0,
+      error: 0,
+      errorMessage: '',
+      totalSaved: currentJob.savedCount,
+      targetCount: currentJob.targetCount,
+      percentage: calcPct(currentJob.savedCount, currentJob.targetCount),
+    });
 
     try {
       const resp = await fetch('/api/scrape/batch', {
@@ -134,6 +238,9 @@ export async function runManualCollectionLoop(params: {
 
       if (data.sourceError) {
         exhaustedIds.add(src.id);
+        if (src.category === 'NEWS') {
+          failedNewsSources.push({ name: src.name, error: data.sourceError.message });
+        }
         await logScrapingError(uid, {
           jobId: currentJob.id,
           sourceId: src.id,
@@ -152,6 +259,7 @@ export async function runManualCollectionLoop(params: {
         src.errorCount += 1;
         src.lastError = data.sourceError.message;
 
+        const errMsg = `Sumber ${src.name} (${src.category}) gagal: ${data.sourceError.message}. Beralih ke sumber berikutnya.`;
         const updated = await saveBatchAndUpdateCheckpoint(uid, currentJob, currentCp, {
           batchNumber: batchNum,
           sourceId: src.id,
@@ -166,10 +274,26 @@ export async function runManualCollectionLoop(params: {
           errorCount: 1,
           status: 'FAILED',
           nextSourceIndex: nextIdx,
-          lastMessage: `Sumber ${src.name} error (${data.sourceError.message}), beralih ke sumber berikutnya.`,
+          lastMessage: errMsg,
         });
         currentJob = updated.job;
         currentCp = updated.checkpoint;
+        onActivityUpdate?.({
+          statusLabel: getCategoryActivityStatus(src.category),
+          category: src.category,
+          sourceName: src.name,
+          batchNumber: batchNum,
+          keywordLabel,
+          found: 0,
+          saved: 0,
+          duplicate: 0,
+          invalid: 0,
+          error: 1,
+          errorMessage: data.sourceError.message,
+          totalSaved: currentJob.savedCount,
+          targetCount: currentJob.targetCount,
+          percentage: calcPct(currentJob.savedCount, currentJob.targetCount),
+        });
         onProgress(currentJob, currentCp, {
           batchNumber: batchNum,
           sourceName: src.name,
@@ -184,9 +308,16 @@ export async function runManualCollectionLoop(params: {
         continue;
       }
 
+      if (src.category === 'NEWS') {
+        succeededNewsCount += 1;
+      }
+
       const rawItems = data.items || [];
-      sourceCursors.set(src.id, data.nextCursor || 'done');
-      if (data.exhausted || rawItems.length === 0) {
+      const nextCursor = data.nextCursor || '';
+      if (nextCursor) {
+        sourceCursors.set(src.id, nextCursor);
+      }
+      if (data.exhausted === true || (rawItems.length === 0 && data.exhausted !== false)) {
         exhaustedIds.add(src.id);
       }
 
@@ -240,14 +371,14 @@ export async function runManualCollectionLoop(params: {
         saved: savedCount,
         duplicate: duplicateCount,
         error: 0,
-        lastCursor: data.nextCursor || 'done',
+        lastCursor: nextCursor || src.lastCursor,
       });
       src.foundCount += rawItems.length;
       src.savedCount += savedCount;
       src.duplicateCount += duplicateCount;
-      src.lastCursor = data.nextCursor || 'done';
+      src.lastCursor = nextCursor || src.lastCursor;
 
-      const batchMessage = `Batch #${batchNum} [${src.name}]: ditemukan ${rawItems.length}, baru ${savedCount}, duplikat ${duplicateCount}, tidak valid ${invalidCount}.`;
+      const batchMessage = `Batch #${batchNum} [${src.name} - ${src.category}]: ditemukan ${rawItems.length}, baru ${savedCount}, duplikat ${duplicateCount}, tidak valid ${invalidCount}.`;
       const updated = await saveBatchAndUpdateCheckpoint(uid, currentJob, currentCp, {
         batchNumber: batchNum,
         sourceId: src.id,
@@ -266,6 +397,22 @@ export async function runManualCollectionLoop(params: {
       });
       currentJob = updated.job;
       currentCp = updated.checkpoint;
+      onActivityUpdate?.({
+        statusLabel: getCategoryActivityStatus(src.category),
+        category: src.category,
+        sourceName: src.name,
+        batchNumber: batchNum,
+        keywordLabel,
+        found: rawItems.length,
+        saved: savedCount,
+        duplicate: duplicateCount,
+        invalid: invalidCount,
+        error: 0,
+        errorMessage: '',
+        totalSaved: currentJob.savedCount,
+        targetCount: currentJob.targetCount,
+        percentage: calcPct(currentJob.savedCount, currentJob.targetCount),
+      });
       onProgress(currentJob, currentCp, {
         batchNumber: batchNum,
         sourceName: src.name,
@@ -284,6 +431,9 @@ export async function runManualCollectionLoop(params: {
     } catch (err) {
       exhaustedIds.add(src.id);
       const errMsg = err instanceof Error ? err.message : 'Kesalahan jaringan batch.';
+      if (src.category === 'NEWS') {
+        failedNewsSources.push({ name: src.name, error: errMsg });
+      }
       await logScrapingError(uid, {
         jobId: currentJob.id,
         sourceId: src.id,
@@ -298,6 +448,33 @@ export async function runManualCollectionLoop(params: {
         duplicate: 0,
         error: 1,
         lastError: errMsg,
+      });
+      onActivityUpdate?.({
+        statusLabel: getCategoryActivityStatus(src.category),
+        category: src.category,
+        sourceName: src.name,
+        batchNumber: batchNum,
+        keywordLabel,
+        found: 0,
+        saved: 0,
+        duplicate: 0,
+        invalid: 0,
+        error: 1,
+        errorMessage: errMsg,
+        totalSaved: currentJob.savedCount,
+        targetCount: currentJob.targetCount,
+        percentage: calcPct(currentJob.savedCount, currentJob.targetCount),
+      });
+      onProgress(currentJob, currentCp, {
+        batchNumber: batchNum,
+        sourceName: src.name,
+        category: src.category,
+        found: 0,
+        saved: 0,
+        duplicate: 0,
+        invalid: 0,
+        error: 1,
+        message: errMsg,
       });
     }
   }

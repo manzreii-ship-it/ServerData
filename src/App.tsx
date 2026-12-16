@@ -38,6 +38,7 @@ import {
 } from './core/firestoreService.ts';
 import {
   runManualCollectionLoop,
+  type ActivitySnapshot,
   type BatchEventLog,
   type ControlSignal,
 } from './core/manualCollectorRunner.ts';
@@ -108,6 +109,7 @@ function WorkspaceShell() {
   const [activeJob, setActiveJob] = useState<CollectionJob | null>(null);
   const [resumableCheckpoint, setResumableCheckpoint] = useState<CollectionCheckpoint | null>(null);
   const [batchLogs, setBatchLogs] = useState<BatchEventLog[]>([]);
+  const [activitySnapshot, setActivitySnapshot] = useState<ActivitySnapshot | null>(null);
   const controlSignalRef = useRef<ControlSignal>('RUN');
 
   const refreshWorkspace = useCallback(async (uid: string) => {
@@ -181,6 +183,22 @@ function WorkspaceShell() {
     setIsRunning(true);
     controlSignalRef.current = 'RUN';
     setBatchLogs([]);
+    setActivitySnapshot({
+      statusLabel: 'SEDANG MENGAMBIL DATA',
+      category: params.categories.join(', '),
+      sourceName: 'Menginisialisasi sesi...',
+      batchNumber: 1,
+      keywordLabel: params.keywords.slice(0, 3).join(', ') || 'world',
+      found: 0,
+      saved: 0,
+      duplicate: 0,
+      invalid: 0,
+      error: 0,
+      errorMessage: '',
+      totalSaved: 0,
+      targetCount: params.targetCount,
+      percentage: 0,
+    });
 
     try {
       const { job, checkpoint } = await createCollectionJob(user.uid, {
@@ -200,6 +218,9 @@ function WorkspaceShell() {
         settings,
         baseKeywordInput: params.baseKeywordInput,
         getControlSignal: () => controlSignalRef.current,
+        onActivityUpdate: (snapshot) => {
+          setActivitySnapshot(snapshot);
+        },
         onProgress: (updatedJob, updatedCp, log) => {
           setActiveJob(updatedJob);
           setResumableCheckpoint(updatedCp);
@@ -224,6 +245,25 @@ function WorkspaceShell() {
 
     setIsRunning(true);
     controlSignalRef.current = 'RUN';
+    setActivitySnapshot({
+      statusLabel: 'SEDANG MENGAMBIL DATA',
+      category: resumableJob.categories.join(', '),
+      sourceName: 'Melanjutkan dari checkpoint...',
+      batchNumber: cp.lastBatchNumber + 1,
+      keywordLabel: resumableJob.keywords.slice(0, 3).join(', ') || 'world',
+      found: 0,
+      saved: 0,
+      duplicate: 0,
+      invalid: 0,
+      error: 0,
+      errorMessage: '',
+      totalSaved: resumableJob.savedCount,
+      targetCount: resumableJob.targetCount,
+      percentage:
+        resumableJob.targetCount > 0
+          ? Math.min(100, Number(((resumableJob.savedCount / resumableJob.targetCount) * 100).toFixed(1)))
+          : 0,
+    });
     await updateJobStatus(user.uid, resumableJob.id, 'RUNNING', 'Melanjutkan dari checkpoint terakhir...');
     const runningJob: CollectionJob = { ...resumableJob, status: 'RUNNING' };
     setActiveJob(runningJob);
@@ -237,6 +277,9 @@ function WorkspaceShell() {
         settings,
         baseKeywordInput: resumableJob.keywords[0] || '',
         getControlSignal: () => controlSignalRef.current,
+        onActivityUpdate: (snapshot) => {
+          setActivitySnapshot(snapshot);
+        },
         onProgress: (updatedJob, updatedCp, log) => {
           setActiveJob(updatedJob);
           setResumableCheckpoint(updatedCp);
@@ -425,6 +468,7 @@ function WorkspaceShell() {
                   resumableCheckpoint={resumableCheckpoint}
                   isRunning={isRunning}
                   batchLogs={batchLogs}
+                  activitySnapshot={activitySnapshot}
                   defaultBatchSize={settings.defaultBatchSize}
                   onStartCollection={(p) => void handleStartCollection(p)}
                   onPauseCollection={handlePauseCollection}

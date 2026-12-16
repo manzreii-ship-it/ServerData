@@ -1,7 +1,11 @@
+import json
 from typing import Any
-import requests
+try:
+    import requests
+except ImportError:
+    requests = None  # type: ignore[assignment]
 from config.settings import DEFAULT_SETTINGS
-from collectors.rss_collector import fetch_rss_items
+from collectors.rss_collector import fetch_rss_paginated
 from utils.helpers import normalize_whitespace
 
 
@@ -13,6 +17,18 @@ def _reconstruct_openalex_abstract(inverted_index: dict[str, list[int]] | None) 
         for pos in positions:
             words[pos] = word
     return " ".join(words[i] for i in sorted(words))
+
+
+def _parse_api_cursor(cursor: str) -> tuple[int, int]:
+    if cursor.startswith("{"):
+        try:
+            d = json.loads(cursor)
+            return int(d.get("kw_idx", 0)), int(d.get("offset", 0))
+        except Exception:
+            pass
+    if cursor.isdigit():
+        return 0, int(cursor)
+    return 0, 0
 
 
 def fetch_journals(
@@ -27,15 +43,17 @@ def fetch_journals(
     name = source["name"]
 
     if source_type == "RSS":
-        items = fetch_rss_items(url, name, "JOURNAL", keywords=keywords, timeout=timeout)
-        return items[:limit], "done", True
+        return fetch_rss_paginated(url, name, "JOURNAL", keywords=keywords, cursor=cursor, limit=limit, timeout=timeout)
 
     headers = {"User-Agent": DEFAULT_SETTINGS["user_agent"]}
-    query = keywords[0] if keywords else "science"
+    kw_list = [k.strip() for k in keywords if k.strip() and k.strip() != "*"] or ["science"]
+    kw_idx, offset = _parse_api_cursor(cursor)
+    if kw_idx >= len(kw_list):
+        kw_idx = 0
+    query = kw_list[kw_idx]
     results: list[dict[str, Any]] = []
 
     if "crossref.org" in url:
-        offset = int(cursor) if cursor.isdigit() else 0
         params = {"query": query, "rows": min(limit, 50), "offset": offset}
         resp = requests.get(url, params=params, headers=headers, timeout=timeout)
         resp.raise_for_status()
@@ -69,10 +87,14 @@ def fetch_journals(
                 "language": str(row.get("language") or "en")[:10],
                 "keywords": (row.get("subject") or [query])[:10],
             })
-        return results, str(offset + len(items)), len(items) == 0
+        if len(items) == 0:
+            next_kw = kw_idx + 1
+            exhausted = next_kw >= len(kw_list)
+            return results, json.dumps({"kw_idx": 0 if exhausted else next_kw, "offset": 0}), exhausted
+        return results, json.dumps({"kw_idx": kw_idx, "offset": offset + len(items)}), False
 
     if "openalex.org" in url:
-        page = int(cursor) if cursor.isdigit() else 1
+        page = max(1, offset + 1) if offset == 0 else offset
         params = {"search": query, "per-page": min(limit, 50), "page": page}
         resp = requests.get(url, params=params, headers=headers, timeout=timeout)
         resp.raise_for_status()
@@ -103,10 +125,14 @@ def fetch_journals(
                 "language": str(row.get("language") or "en")[:10],
                 "keywords": [c.get("display_name", "") for c in (row.get("concepts") or [])[:8] if c.get("display_name")],
             })
-        return results, str(page + 1), len(items) == 0
+        if len(items) == 0:
+            next_kw = kw_idx + 1
+            exhausted = next_kw >= len(kw_list)
+            return results, json.dumps({"kw_idx": 0 if exhausted else next_kw, "offset": 1}), exhausted
+        return results, json.dumps({"kw_idx": kw_idx, "offset": page + 1}), False
 
     if "doaj.org" in url:
-        page = int(cursor) if cursor.isdigit() else 1
+        page = max(1, offset + 1) if offset == 0 else offset
         resp = requests.get(f"{url.rstrip('/')}/{requests.utils.quote(query)}", params={"page": page, "pageSize": min(limit, 50)}, headers=headers, timeout=timeout)
         resp.raise_for_status()
         items = resp.json().get("results", [])
@@ -138,10 +164,13 @@ def fetch_journals(
                 "language": "en",
                 "keywords": (bib.get("keywords") or [query])[:10],
             })
-        return results, str(page + 1), len(items) == 0
+        if len(items) == 0:
+            next_kw = kw_idx + 1
+            exhausted = next_kw >= len(kw_list)
+            return results, json.dumps({"kw_idx": 0 if exhausted else next_kw, "offset": 1}), exhausted
+        return results, json.dumps({"kw_idx": kw_idx, "offset": page + 1}), False
 
     if "semanticscholar.org" in url:
-        offset = int(cursor) if cursor.isdigit() else 0
         params = {
             "query": query,
             "offset": offset,
@@ -175,6 +204,10 @@ def fetch_journals(
                 "language": "en",
                 "keywords": [query],
             })
-        return results, str(offset + len(items)), len(items) == 0
+        if len(items) == 0:
+            next_kw = kw_idx + 1
+            exhausted = next_kw >= len(kw_list)
+            return results, json.dumps({"kw_idx": 0 if exhausted else next_kw, "offset": 0}), exhausted
+        return results, json.dumps({"kw_idx": kw_idx, "offset": offset + len(items)}), False
 
     return [], "done", True

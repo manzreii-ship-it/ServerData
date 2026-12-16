@@ -47,6 +47,7 @@ export const DEFAULT_SOURCES: Array<{
   { id: 'src_semantic', name: 'Semantic Scholar Papers', category: 'JOURNAL', sourceType: 'API', url: 'https://api.semanticscholar.org/graph/v1/paper/search' },
   { id: 'src_arxiv_cs', name: 'arXiv Computer Science RSS', category: 'JOURNAL', sourceType: 'RSS', url: 'https://rss.arxiv.org/rss/cs' },
   { id: 'src_antara', name: 'Antara News Terkini', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/terkini.xml' },
+  { id: 'src_antara_dunia', name: 'Antara News Dunia', category: 'NEWS', sourceType: 'RSS', url: 'https://www.antaranews.com/rss/dunia.xml' },
   { id: 'src_tempo', name: 'Tempo Nasional RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://rss.tempo.co/nasional' },
   { id: 'src_republika', name: 'Republika Online RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://www.republika.co.id/rss' },
   { id: 'src_bbc', name: 'BBC World News RSS', category: 'NEWS', sourceType: 'RSS', url: 'https://feeds.bbci.co.uk/news/world/rss.xml' },
@@ -75,10 +76,12 @@ export async function ensureUserWorkspace(uid: string, displayName: string): Pro
     }
 
     const sourcesCol = collection(db, 'users', uid, 'sources');
-    const existingSources = await getDocs(query(sourcesCol, where('ownerId', '==', uid), limit(1)));
-    if (existingSources.empty) {
+    const existingSources = await getDocs(query(sourcesCol, where('ownerId', '==', uid), limit(100)));
+    const existingIds = new Set(existingSources.docs.map((d) => d.id));
+    const missingSources = DEFAULT_SOURCES.filter((s) => !existingIds.has(s.id));
+    if (missingSources.length > 0) {
       const batch = writeBatch(db);
-      for (const s of DEFAULT_SOURCES) {
+      for (const s of missingSources) {
         batch.set(doc(db, 'users', uid, 'sources', s.id), {
           ownerId: uid,
           name: s.name,

@@ -33,7 +33,7 @@ def render(repo) -> None:
     parsed_keywords = [k.strip() for k in raw_kw.split(",") if k.strip()]
     expanded = expand_keywords(parsed_keywords) if parsed_keywords else []
     if expanded:
-        st.caption(f"Variasi Smart Keyword ({len(expanded)}): " + ", ".join(expanded[:12]))
+        st.caption(f"Variasi Smart Keyword ({len(expanded)}): " + ", ".join(expanded[:15]))
 
     b1, b2, b3, b4 = st.columns(4)
     start_clicked = b1.button("MULAI PENGAMBILAN", type="primary", use_container_width=True)
@@ -53,12 +53,66 @@ def render(repo) -> None:
             repo.update_job_status(st.session_state["active_job_id"], "STOPPED", last_message="Dihentikan oleh pengguna.")
         st.warning("Pengambilan dihentikan secara aman. Data yang tersimpan tetap aman.")
 
+    status_panel = st.empty()
     progress_placeholder = st.empty()
     log_placeholder = st.empty()
+
+    def _render_activity_panel(
+        status_label: str,
+        category: str,
+        source_name: str,
+        batch_num: int,
+        keyword_summary: str,
+        found: int,
+        saved: int,
+        dup: int,
+        invalid: int,
+        err: int,
+        total_saved: int,
+        tgt: int,
+        pct: float,
+    ) -> None:
+        with status_panel.container(border=True):
+            st.markdown(f"**STATUS: {status_label}**")
+            r1, r2, r3, r4 = st.columns(4)
+            r1.metric("Kategori", category)
+            r2.metric("Sumber", source_name)
+            r3.metric("Batch", f"#{batch_num}")
+            r4.metric("Keyword", keyword_summary[:24])
+
+            m1, m2, m3, m4, m5 = st.columns(5)
+            m1.metric("Jumlah Ditemukan", format_int(found))
+            m2.metric("Data Baru", format_int(saved))
+            m3.metric("Duplikat", format_int(dup))
+            m4.metric("Tidak Valid", format_int(invalid))
+            m5.metric("Error", format_int(err))
+
+            st.markdown(
+                f"**Total tersimpan:** {format_int(total_saved)} / {format_int(tgt)} &nbsp;|&nbsp; "
+                f"**Target:** {format_int(tgt)} &nbsp;|&nbsp; "
+                f"**Persentase:** {pct:.1f}%"
+            )
 
     def _run_job(job_id: str, tgt: int, bsize: int, kws: list[str], cats: list[str], cp: CheckpointState):
         st.session_state["collector_control"] = "RUN"
         st.session_state["active_job_id"] = job_id
+
+        _render_activity_panel(
+            status_label="SEDANG MENGAMBIL DATA",
+            category=", ".join(cats),
+            source_name="Menyiapkan rotasi sumber...",
+            batch_num=cp.last_batch_number + 1,
+            keyword_summary=", ".join(kws[:3]),
+            found=0,
+            saved=0,
+            dup=0,
+            invalid=0,
+            err=0,
+            total_saved=cp.saved_total,
+            tgt=tgt,
+            pct=min(100.0, (cp.saved_total / tgt) * 100.0) if tgt else 0.0,
+        )
+
         src_mgr = SourceManager(
             rate_limit_seconds=float(cfg["rate_limit_seconds"]),
             respect_robots_txt=bool(cfg["respect_robots_txt"]),
@@ -71,15 +125,53 @@ def render(repo) -> None:
             max_execution_seconds=int(cfg["max_execution_seconds"]),
         )
         batch_logs: list[str] = []
+        kw_label = ", ".join(kws[:3]) if kws else "world"
+
+        def on_before(src, batch_num):
+            cat_label = "BERITA" if src["category"] == "NEWS" else ("JURNAL" if src["category"] == "JOURNAL" else "ARTIKEL")
+            _render_activity_panel(
+                status_label=f"SEDANG MENGAMBIL {cat_label}",
+                category=src["category"],
+                source_name=src["name"],
+                batch_num=batch_num,
+                keyword_summary=kw_label,
+                found=0,
+                saved=0,
+                dup=0,
+                invalid=0,
+                err=cp.error_total,
+                total_saved=cp.saved_total,
+                tgt=tgt,
+                pct=min(100.0, (cp.saved_total / tgt) * 100.0) if tgt else 0.0,
+            )
 
         def on_update(prog, info):
             progress_placeholder.progress(prog.percentage / 100.0)
-            batch_logs.append(
-                f"Batch #{info['batch_number']} [{info['source']}]: ditemukan {info['found']}, "
-                f"baru {info['saved']}, duplikat {info['duplicate']}, tidak valid {info['invalid']} "
-                f"({format_int(prog.saved_total)}/{format_int(prog.target)})"
+            cat_label = "BERITA" if info.get("category") == "NEWS" else ("JURNAL" if info.get("category") == "JOURNAL" else "ARTIKEL")
+            _render_activity_panel(
+                status_label=f"SEDANG MENGAMBIL {cat_label}",
+                category=info.get("category", "-"),
+                source_name=info["source"],
+                batch_num=info["batch_number"],
+                keyword_summary=kw_label,
+                found=info["found"],
+                saved=info["saved"],
+                dup=info["duplicate"],
+                invalid=info["invalid"],
+                err=info.get("error", 0),
+                total_saved=prog.saved_total,
+                tgt=prog.target,
+                pct=prog.percentage,
             )
-            log_placeholder.code("\n".join(batch_logs[-12:]))
+            if info.get("error"):
+                batch_logs.append(f"Batch #{info['batch_number']} [{info['source']} - {info.get('category')}]: ERROR - {info.get('error_message')}")
+            else:
+                batch_logs.append(
+                    f"Batch #{info['batch_number']} [{info['source']} - {info.get('category')}]: ditemukan {info['found']}, "
+                    f"baru {info['saved']}, duplikat {info['duplicate']}, tidak valid {info['invalid']} "
+                    f"({format_int(prog.saved_total)}/{format_int(prog.target)} | {prog.percentage:.1f}%)"
+                )
+            log_placeholder.code("\n".join(batch_logs[-15:]))
 
         final_status = bm.run_manual_loop(
             job_id=job_id,
@@ -90,6 +182,7 @@ def render(repo) -> None:
             checkpoint=cp,
             should_continue=lambda: "PAUSE" if st.session_state.get("collector_control") == "PAUSE" else ("STOP" if st.session_state.get("collector_control") == "STOP" else "RUN"),
             on_batch_update=on_update,
+            on_before_source=on_before,
         )
         if parsed_keywords:
             repo.record_search_history(parsed_keywords[0], kws, cp.saved_total + cp.duplicate_total, cp.saved_total)

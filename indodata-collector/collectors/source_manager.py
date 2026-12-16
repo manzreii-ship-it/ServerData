@@ -8,6 +8,26 @@ from collectors.news_collector import fetch_news
 from config.settings import DEFAULT_SETTINGS
 
 
+def interleave_sources_by_category(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    Round-robin interleave sources across ARTICLE, JOURNAL, and NEWS
+    so no category is starved behind another.
+    """
+    buckets: dict[str, list[dict[str, Any]]] = {"ARTICLE": [], "JOURNAL": [], "NEWS": []}
+    for s in sources:
+        cat = str(s.get("category", "")).upper()
+        if cat in buckets:
+            buckets[cat].append(s)
+
+    ordered: list[dict[str, Any]] = []
+    max_len = max((len(b) for b in buckets.values()), default=0)
+    for i in range(max_len):
+        for cat in ("ARTICLE", "JOURNAL", "NEWS"):
+            if i < len(buckets[cat]):
+                ordered.append(buckets[cat][i])
+    return ordered
+
+
 class SourceManager:
     """Handles source rotation, robots.txt compliance, and rate limiting."""
 

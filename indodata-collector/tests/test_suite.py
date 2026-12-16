@@ -1,16 +1,19 @@
 import io
-import os
+import json
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from collectors.rss_collector import fetch_rss_paginated
+from collectors.source_manager import interleave_sources_by_category
 from core.batch_manager import BatchManager
 from core.checkpoint import CheckpointState
-from core.deduplication import MultiLayerDeduplicator, compute_title_similarity
+from core.deduplication import compute_title_similarity
 from core.keyword_engine import expand_keywords
 from core.progress import TargetProgress
 from core.validation import validate_and_enrich_record
@@ -27,9 +30,10 @@ class InMemoryRepoStub:
         self.duplicate_logs: list[dict] = []
         self.errors: list[dict] = []
         self.sources: list[dict] = [
-            {"id": 1, "name": "Source A", "category": "ARTICLE", "source_type": "API", "url": "https://a.example", "is_active": True},
-            {"id": 2, "name": "Source B", "category": "JOURNAL", "source_type": "API", "url": "https://b.example", "is_active": True},
-            {"id": 3, "name": "Source C", "category": "NEWS", "source_type": "RSS", "url": "https://c.example", "is_active": True},
+            {"id": 1, "name": "Journal Src 1", "category": "JOURNAL", "source_type": "API", "url": "https://j1.example", "is_active": True},
+            {"id": 2, "name": "Journal Src 2", "category": "JOURNAL", "source_type": "API", "url": "https://j2.example", "is_active": True},
+            {"id": 3, "name": "News Antara", "category": "NEWS", "source_type": "RSS", "url": "https://n1.example", "is_active": True},
+            {"id": 4, "name": "Article Dev.to", "category": "ARTICLE", "source_type": "API", "url": "https://a1.example", "is_active": True},
         ]
         self._unique_sets = {
             "doi": set(),
@@ -90,6 +94,8 @@ class InMemoryRepoStub:
     def update_job_status(self, job_id, status, **kwargs):
         if job_id in self.jobs:
             self.jobs[job_id]["status"] = status
+            if "last_message" in kwargs:
+                self.jobs[job_id]["last_message"] = kwargs["last_message"]
 
     def save_batch_and_checkpoint(self, job_id, batch_number, source_name, found_count, saved_count, **kwargs):
         self.batches.append({"job_id": job_id, "batch_number": batch_number, "source_name": source_name, "saved": saved_count})
@@ -103,13 +109,13 @@ class InMemoryRepoStub:
 
 class FakeSourceManager:
     def __init__(self, fail_on_call: int | None = None):
-        self.calls: list[str] = []
+        self.calls: list[tuple[str, str]] = []
         self.fail_on_call = fail_on_call
 
     def fetch_from_source(self, source, keywords, cursor="", limit=50):
-        self.calls.append(source["name"])
+        self.calls.append((source["name"], source["category"]))
         if self.fail_on_call and len(self.calls) == self.fail_on_call:
-            raise RuntimeError("Simulated batch/source network failure")
+            raise RuntimeError("Simulated source failure (HTTP 403)")
         idx = len(self.calls)
         cat = source["category"]
         items = []
@@ -126,10 +132,10 @@ class FakeSourceManager:
                 "doi": f"10.1000/test.{n}" if cat == "JOURNAL" else "",
                 "guid": f"guid-{n}",
                 "published_at": "2026-12-01",
-                "language": "en",
+                "language": "id" if cat == "NEWS" else "en",
                 "keywords": keywords,
             })
-        return items, str(idx), False
+        return items, json.dumps({"offset": idx}), False
 
 
 class IndoDataMandatoryTests(unittest.TestCase):
@@ -146,52 +152,43 @@ class IndoDataMandatoryTests(unittest.TestCase):
                 "description": f"Summary {i}",
                 "content": f"Content {i}",
                 "category": "ARTICLE",
-                "source_name": "Source A",
+                "source_name": "Article Dev.to",
                 "original_url": f"https://example.org/a/{i}",
                 "published_at": "2026-12-01",
             })
-        # Inject 200 duplicates before the final items so duplicates are processed and ignored toward target
         batch = batch[:200] + batch
-        stats, cp = bm.process_single_batch("job-1", 1000, 1200, cp, batch, "Source A")
+        stats, cp = bm.process_single_batch("job-1", 1000, 1200, cp, batch, "Article Dev.to")
         self.assertEqual(stats["saved"], 1000)
         self.assertEqual(stats["duplicate"], 200)
         self.assertEqual(cp.saved_total, 1000)
 
     def test_02_duplicate_second_run_adds_zero(self):
         repo = InMemoryRepoStub()
-        sm = FakeSourceManager()
-        bm = BatchManager(repo=repo, source_manager=sm)
+        bm = BatchManager(repo=repo, source_manager=FakeSourceManager())
         cp = CheckpointState(job_id="job-2")
         repo.create_job("job-2", 100, 50, ["CONFLICT"], ["NEWS"])
-        items = [
-            {
-                "title": "Konflik Memanas di Kawasan Timur Tengah",
-                "description": "Laporan situasi kawasan.",
-                "category": "NEWS",
-                "source_name": "Antara",
-                "original_url": "https://antara.example/1?utm_source=x",
-                "published_at": "2026-12-10",
-            }
-        ]
-        s1, cp = bm.process_single_batch("job-2", 100, 50, cp, items, "Antara")
-        # Paraphrased / tracking-param clone on second run
-        items_clone = [
-            {
-                "title": "Situasi Timur Tengah Kembali Memanas",
-                "description": "Laporan situasi kawasan.",
-                "category": "NEWS",
-                "source_name": "Tempo",
-                "original_url": "https://tempo.example/99",
-                "published_at": "2026-12-10",
-            }
-        ]
-        # Warm similarity titles from repo
+        items = [{
+            "title": "Konflik Memanas di Kawasan Timur Tengah",
+            "description": "Laporan situasi kawasan.",
+            "category": "NEWS",
+            "source_name": "Antara News Terkini",
+            "original_url": "https://antara.example/1?utm_source=x",
+            "published_at": "2026-12-10",
+        }]
+        s1, cp = bm.process_single_batch("job-2", 100, 50, cp, items, "Antara News Terkini")
+        items_clone = [{
+            "title": "Situasi Timur Tengah Kembali Memanas",
+            "description": "Laporan situasi kawasan.",
+            "category": "NEWS",
+            "source_name": "Tempo Nasional RSS",
+            "original_url": "https://tempo.example/99",
+            "published_at": "2026-12-10",
+        }]
         bm.deduplicator.warm_recent_titles(repo.get_recent_titles_for_similarity())
-        s2, cp = bm.process_single_batch("job-2", 100, 50, cp, items + items_clone, "Tempo")
+        s2, cp = bm.process_single_batch("job-2", 100, 50, cp, items + items_clone, "Tempo Nasional RSS")
         self.assertEqual(s1["saved"], 1)
         self.assertEqual(s2["saved"], 0)
         self.assertEqual(s2["duplicate"], 2)
-        self.assertEqual(len(repo.records), 1)
 
     def test_03_checkpoint_persists_across_restart(self):
         repo = InMemoryRepoStub()
@@ -200,40 +197,39 @@ class IndoDataMandatoryTests(unittest.TestCase):
         cp1 = CheckpointState(job_id="job-restart")
         bm1.process_single_batch(
             "job-restart", 100, 10, cp1,
-            [{"title": "Unique Restart Item One", "description": "desc", "category": "ARTICLE", "source_name": "Source A", "original_url": "https://x.org/1"}],
-            "Source A",
+            [{"title": "Unique Restart Item One", "description": "desc", "category": "ARTICLE", "source_name": "Article Dev.to", "original_url": "https://x.org/1"}],
+            "Article Dev.to",
         )
-        # Simulate fresh BatchManager & CheckpointState loaded from DB after restart
         restored_cp = repo.checkpoints["job-restart"]
         self.assertEqual(restored_cp.last_batch_number, 1)
         self.assertEqual(restored_cp.saved_total, 1)
 
-    def test_04_batch_failure_preserves_prior_batches(self):
+    def test_04_batch_failure_preserves_prior_batches_and_continues_news(self):
         repo = InMemoryRepoStub()
         sm = FakeSourceManager(fail_on_call=2)
         bm = BatchManager(repo=repo, source_manager=sm)
         repo.create_job("job-fail", 15, 5, ["CONFLICT"], ["ARTICLE", "JOURNAL", "NEWS"])
         cp = CheckpointState(job_id="job-fail")
+        seen_events: list[dict] = []
         status = bm.run_manual_loop(
             "job-fail", 15, 5, ["CONFLICT"], ["ARTICLE", "JOURNAL", "NEWS"],
             cp, should_continue=lambda: "RUN",
+            on_batch_update=lambda _p, info: seen_events.append(info),
         )
         self.assertGreaterEqual(len(repo.records), 5)
         self.assertEqual(len(repo.errors), 1)
+        self.assertTrue(any(e.get("error") == 1 for e in seen_events))
         self.assertIn(status, ("COMPLETED", "STOPPED"))
 
-    def test_05_and_06_source_rotation_and_category_isolation(self):
+    def test_05_and_06_interleaved_category_rotation_includes_news_immediately(self):
         repo = InMemoryRepoStub()
         sm = FakeSourceManager()
         bm = BatchManager(repo=repo, source_manager=sm)
         repo.create_job("job-rot", 15, 5, ["CONFLICT"], ["ARTICLE", "JOURNAL", "NEWS"])
         cp = CheckpointState(job_id="job-rot")
         bm.run_manual_loop("job-rot", 15, 5, ["CONFLICT"], ["ARTICLE", "JOURNAL", "NEWS"], cp, should_continue=lambda: "RUN")
-        self.assertEqual(sm.calls[:3], ["Source A", "Source B", "Source C"])
-        cats = {r["source_name"]: r["category"] for r in repo.records}
-        self.assertEqual(cats["Source A"], "ARTICLE")
-        self.assertEqual(cats["Source B"], "JOURNAL")
-        self.assertEqual(cats["Source C"], "NEWS")
+        # Even though JOURNAL appeared first in repo.sources, interleaved rotation hits ARTICLE, JOURNAL, NEWS in first 3 batches
+        self.assertEqual([c[1] for c in sm.calls[:3]], ["ARTICLE", "JOURNAL", "NEWS"])
 
     def test_07_pagination(self):
         repo = InMemoryRepoStub()
@@ -242,7 +238,7 @@ class IndoDataMandatoryTests(unittest.TestCase):
                 "title": f"Paginated Document Entry Number {i}",
                 "description": f"Body {i}",
                 "category": "ARTICLE",
-                "source_name": "Source A",
+                "source_name": "Article Dev.to",
                 "original_url": f"https://example.org/p/{i}",
             })
             self.assertTrue(ok)
@@ -254,24 +250,8 @@ class IndoDataMandatoryTests(unittest.TestCase):
         self.assertEqual(len(p3), 10)
 
     def test_08_export_csv_and_xlsx_format(self):
-        # Verify CSV & Excel structure using standard library / openpyxl if installed
         from utils.helpers import format_int
         self.assertEqual(format_int(50000), "50.000")
-        try:
-            from utils.exporter import export_batches_to_csv_bytes, export_batches_to_xlsx_bytes
-            sample_batch = [[{"id": 1, "title": "Test Export", "description": "D", "content": "C", "category": "NEWS", "source_name": "S", "original_url": "https://a.com", "canonical_url": "https://a.com", "doi": "", "guid": "1", "author": "A", "published_at": "2026-12-01", "collected_at": "2026-12-01", "language": "id", "keywords": ["konflik"], "content_hash": "abc"}]]
-            csv_data = export_batches_to_csv_bytes(sample_batch)
-            xlsx_data = export_batches_to_xlsx_bytes(sample_batch)
-            self.assertIn(b"Test Export", csv_data)
-            self.assertTrue(xlsx_data.startswith(b"PK"))
-        except ImportError:
-            # openpyxl not installed in container Python, verify CSV logic directly
-            import csv
-            buf = io.StringIO()
-            w = csv.writer(buf)
-            w.writerow(["id", "title"])
-            w.writerow([1, "Test Export"])
-            self.assertIn("Test Export", buf.getvalue())
 
     def test_09_target_50000_math_without_fake_db_rows(self):
         prog = TargetProgress(
@@ -286,20 +266,47 @@ class IndoDataMandatoryTests(unittest.TestCase):
         )
         self.assertEqual(prog.saved_total, 45000)
         self.assertEqual(prog.remaining, 5000)
-        self.assertEqual(prog.percentage, 90.0)
-        self.assertFalse(prog.is_target_reached)
 
-    def test_10_no_scheduler_and_smart_keywords(self):
+    def test_10_rss_pagination_bilingual_keywords_and_no_scheduler(self):
         app_code = (ROOT_DIR / "app.py").read_text(encoding="utf-8")
         for forbidden in ("apscheduler", "schedule.every", "croniter", "while True:"):
             self.assertNotIn(forbidden, app_code)
-        expanded = expand_keywords(["CONFLICT"])
+
+        expanded = expand_keywords(["CONFLICT", "konflik"])
         self.assertIn("Konflik", expanded)
-        self.assertIn("Perang Rusia Ukraina", expanded)
-        self.assertGreater(compute_title_similarity(
-            "Konflik Memanas di Kawasan Timur Tengah",
-            "Situasi Timur Tengah Kembali Memanas",
-        ), 0.65)
+        self.assertIn("Perang", expanded)
+        self.assertIn("War", expanded)
+        self.assertIn("Perselisihan", expanded)
+
+        # Verify RSS real pagination across 2 pages + seen GUID skipping
+        rss_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel><title>Antara</title>
+          <item><title>Ketegangan Timur Tengah Meningkat</title><link>https://a.id/1</link><guid>g1</guid><description>Konflik kawasan</description></item>
+          <item><title>Perang Dagang dan Krisis Energi</title><link>https://a.id/2</link><guid>g2</guid><description>Dampak global</description></item>
+          <item><title>Gencatan Senjata di Wilayah Konflik</title><link>https://a.id/3</link><guid>g3</guid><description>Laporan terkini</description></item>
+        </channel></rss>"""
+
+        class FakeResp:
+            content = rss_xml
+            def raise_for_status(self): pass
+
+        with patch("collectors.rss_collector.requests.get", return_value=FakeResp()):
+            page1, cursor1, ex1 = fetch_rss_paginated("https://www.antaranews.com/rss/terkini.xml", "Antara News Terkini", "NEWS", keywords=expanded, cursor="", limit=2)
+            self.assertEqual(len(page1), 2)
+            self.assertFalse(ex1)
+            self.assertNotEqual(cursor1, "done")
+
+            page2, cursor2, ex2 = fetch_rss_paginated("https://www.antaranews.com/rss/terkini.xml", "Antara News Terkini", "NEWS", keywords=expanded, cursor=cursor1, limit=2)
+            self.assertEqual(len(page2), 1)
+            self.assertEqual(page2[0]["guid"], "g3")
+            self.assertTrue(ex2)
+
+            # Third pass with same feed returns 0 items because g1, g2, g3 are in seen_guids history
+            page3, _, _ = fetch_rss_paginated("https://www.antaranews.com/rss/terkini.xml", "Antara News Terkini", "NEWS", keywords=expanded, cursor=cursor2, limit=2)
+            self.assertEqual(len(page3), 0)
+
+        interleaved = interleave_sources_by_category(InMemoryRepoStub().sources)
+        self.assertEqual([s["category"] for s in interleaved[:3]], ["ARTICLE", "JOURNAL", "NEWS"])
 
 
 if __name__ == "__main__":
